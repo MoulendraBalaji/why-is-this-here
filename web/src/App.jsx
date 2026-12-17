@@ -1,0 +1,680 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api } from './api.js';
+
+function VerdictShape({ verdict }) {
+  if (verdict === 'Keep') {
+    return (
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="2" y="2" width="16" height="16" rx="2" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (verdict === 'Safe to remove') {
+    return (
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray="6 3" />
+        <path d="M6 10l3 3 5-6" fill="none" stroke="currentColor" strokeWidth="2.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <polygon points="10,2 18,10 10,18 2,10" fill="none" stroke="currentColor" strokeWidth="2.5" />
+      <circle cx="10" cy="10" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function verdictClass(verdict) {
+  if (verdict === 'Keep') return 'verdict-keep';
+  if (verdict === 'Safe to remove') return 'verdict-remove';
+  return 'verdict-ask';
+}
+
+function formatDate(iso) {
+  if (!iso) return 'Undated';
+  return iso.slice(0, 10);
+}
+
+export default function App() {
+  const [rules, setRules] = useState([]);
+  const [question, setQuestion] = useState('');
+  const [activeCase, setActiveCase] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [expandedKnotId, setExpandedKnotId] = useState(null);
+
+  const [compareMemoryOff, setCompareMemoryOff] = useState(false);
+  const [comparingLoading, setComparingLoading] = useState(false);
+
+  // Human decision state
+  const [actorName, setActorName] = useState('');
+  const [decisionReason, setDecisionReason] = useState('');
+  const [overrideVerdict, setOverrideVerdict] = useState('Keep');
+  const [decisionBusy, setDecisionBusy] = useState(false);
+  const [correctingId, setCorrectingId] = useState(null);
+
+  // Teaching path state
+  const [teachActor, setTeachActor] = useState('');
+  const [teachReason, setTeachReason] = useState('');
+  const [teachSourceId, setTeachSourceId] = useState('');
+  const [teachBusy, setTeachBusy] = useState(false);
+
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    api
+      .getRules()
+      .then((res) => setRules(res.rules || []))
+      .catch(() => {
+        setRules([
+          {
+            id: 'R1',
+            title: '30-second delay before retrying a failed payment',
+            question: 'Can I remove the 30-second delay before retrying a payment?',
+          },
+          {
+            id: 'R2',
+            title: 'No Friday dispatch to Meridian FinServe (Madhapur)',
+            question: 'Can I remove the no Friday dispatch rule for Meridian FinServe?',
+          },
+          {
+            id: 'R3',
+            title: 'Second approval required for vendor Annapurna Dairy',
+            question: 'Can I remove the second approval for vendor Annapurna Dairy?',
+          },
+        ]);
+      });
+  }, []);
+
+  async function inspectRule(nextQuestion) {
+    const q = nextQuestion.trim();
+    if (!q || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setLoading(true);
+    setErrorMsg('');
+    setExpandedKnotId(null);
+    setCorrectingId(null);
+    const reqId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `req_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+
+    try {
+      const result = await api.submitCase(q, reqId, compareMemoryOff);
+      setActiveCase(result);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not inspect this rule. Please retry.');
+    } finally {
+      setLoading(false);
+      inFlightRef.current = false;
+    }
+  }
+
+  async function handleToggleCompare() {
+    const next = !compareMemoryOff;
+    setCompareMemoryOff(next);
+    if (next && activeCase && !activeCase.no_memory_answer) {
+      setComparingLoading(true);
+      try {
+        const updated = await api.compareNoMemory(activeCase.id);
+        setActiveCase(updated);
+      } catch (err) {
+        setErrorMsg(err.message || 'Could not fetch without-memory comparison.');
+      } finally {
+        setComparingLoading(false);
+      }
+    }
+  }
+
+  async function handleRetry() {
+    if (!activeCase || loading) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const retried = await api.retryCase(activeCase.id);
+      setActiveCase(retried);
+    } catch (err) {
+      setErrorMsg(err.message || 'Retry failed.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDecision(action) {
+    if (!activeCase || decisionBusy) return;
+    if (!actorName.trim() || !decisionReason.trim()) {
+      setErrorMsg('Enter your name and a one-line reason before recording a decision.');
+      return;
+    }
+    setDecisionBusy(true);
+    setErrorMsg('');
+    try {
+      const updated = await api.decideCase(activeCase.id, {
+        actor_name: actorName.trim(),
+        action,
+        reason: decisionReason.trim(),
+        override_verdict: action === 'approve' ? null : overrideVerdict,
+        supersedes_decision_id: correctingId,
+      });
+      setActiveCase(updated);
+      setDecisionReason('');
+      setCorrectingId(null);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to record decision.');
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  async function handleTeach(e) {
+    e.preventDefault();
+    if (!activeCase || teachBusy) return;
+    if (!teachActor.trim() || !teachReason.trim()) {
+      setErrorMsg('Enter your name and the missing reason to teach Hindsight.');
+      return;
+    }
+    setTeachBusy(true);
+    setErrorMsg('');
+    try {
+      const rerun = await api.teachCase(activeCase.id, {
+        actor_name: teachActor.trim(),
+        reason_text: teachReason.trim(),
+        source_id: teachSourceId.trim() || null,
+      });
+      setActiveCase(rerun);
+      setTeachReason('');
+      setTeachSourceId('');
+      setExpandedKnotId(null);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not retain the taught reason.');
+    } finally {
+      setTeachBusy(false);
+    }
+  }
+
+  const verified = activeCase?.payload?.verified || null;
+  const knots = activeCase?.payload?.knots || [];
+  const transcript = activeCase?.payload?.transcript || [];
+  const suggestions = activeCase?.payload?.suggestions || [];
+  const frayIndex = knots.findIndex((k) => k.is_fray_point);
+
+  return (
+    <div className="app-shell">
+      <header className="top-bar">
+        <div className="brand-block">
+          <h1 className="brand-title">Why Is This Here?</h1>
+          <p className="brand-pitch">It remembers why, and it notices when why has expired.</p>
+        </div>
+
+        <div className="top-controls">
+          <button
+            type="button"
+            className="switch-pill"
+            aria-pressed={compareMemoryOff}
+            onClick={handleToggleCompare}
+          >
+            <span>Memory comparison:</span>
+            <span>{compareMemoryOff ? 'OFF vs ON' : 'ON only'}</span>
+          </button>
+
+          {activeCase && (
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => {
+                setActiveCase(null);
+                setErrorMsg('');
+                setExpandedKnotId(null);
+              }}
+            >
+              Ask another rule
+            </button>
+          )}
+        </div>
+      </header>
+
+      {errorMsg && (
+        <div className="alert-box" role="alert" style={{ marginTop: '1rem' }}>
+          <strong>Action needed:</strong> {errorMsg}
+        </div>
+      )}
+
+      {!activeCase ? (
+        <main className="screen-ask">
+          <h2 className="ask-heading">What are you about to remove?</h2>
+
+          <form
+            className="ask-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              inspectRule(question);
+            }}
+          >
+            <label htmlFor="rule-input" className="sr-only" style={{ position: 'absolute', left: '-9999px' }}>
+              Rule you are thinking of removing
+            </label>
+            <input
+              id="rule-input"
+              className="ask-input"
+              type="text"
+              placeholder="e.g. Can I remove the 30-second delay before retrying a payment?"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              disabled={loading}
+            />
+            <button type="submit" className="btn-primary" disabled={loading || !question.trim()}>
+              {loading ? 'Checking memory...' : 'Inspect tag'}
+            </button>
+          </form>
+
+          {loading && (
+            <div className="loading-note" aria-live="polite">
+              Intake opened a Band room. Historian is recalling Tiffinly records from Hindsight and Challenger is testing whether the reason still holds...
+            </div>
+          )}
+
+          <section className="rail-section" aria-label="Sample rules on inspection tags">
+            <p className="rail-label">Tiffinly sample tags (synthetic dataset)</p>
+            <div className="rail-bar">
+              {rules.map((rule) => (
+                <button
+                  key={rule.id}
+                  type="button"
+                  className="hanging-sample"
+                  disabled={loading}
+                  onClick={() => {
+                    setQuestion(rule.question);
+                    inspectRule(rule.question);
+                  }}
+                >
+                  <span className="sample-cord" aria-hidden="true" />
+                  <span className="sample-tag">
+                    <span className="tag-grommet" aria-hidden="true" />
+                    <span className="sample-code">{rule.id}</span>
+                    <span className="sample-title">{rule.title}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </main>
+      ) : (
+        <main className="screen-story">
+          <div className="story-header">
+            <div>
+              <span className="sample-code">{activeCase.id}</span>
+              <h2 className="story-question">{activeCase.question}</h2>
+            </div>
+          </div>
+
+          {activeCase.status !== 'completed' && (
+            <div className="alert-box" role="alert" style={{ marginBottom: '1.5rem' }}>
+              <strong>
+                {activeCase.stalled_step
+                  ? `Stalled at ${activeCase.stalled_step}`
+                  : 'Evaluation incomplete'}
+                :
+              </strong>{' '}
+              {activeCase.error_message || 'The agent handoff did not complete.'}{' '}
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleRetry}
+                disabled={loading}
+                style={{ marginLeft: '0.75rem' }}
+              >
+                {loading ? 'Retrying...' : 'Retry handoff'}
+              </button>
+            </div>
+          )}
+
+          <div className={`compare-grid ${compareMemoryOff ? 'with-side-by-side' : ''}`}>
+            {compareMemoryOff && (
+              <aside className="no-memory-panel" aria-label="Without memory baseline">
+                <p className="panel-eyebrow">Memory OFF — Same model, recall disabled</p>
+                {comparingLoading ? (
+                  <p className="no-memory-text">Running sequential baseline check...</p>
+                ) : (
+                  <p className="no-memory-text">
+                    {activeCase.no_memory_answer || 'No baseline answer generated yet.'}
+                  </p>
+                )}
+              </aside>
+            )}
+
+            <section className="cord-stage" aria-label="Rule history timeline and verdict tag">
+              <div className="cord-anchor">
+                <span className="cord-anchor-pin" aria-hidden="true" />
+                <span>Oldest recorded event at top</span>
+              </div>
+
+              <ol className="cord-list">
+                {knots.length === 0 ? (
+                  <li className="knot-item">
+                    <span className="knot-segment" aria-hidden="true" />
+                    <span className="knot-dot" aria-hidden="true" />
+                    <div className="knot-btn" style={{ cursor: 'default' }}>
+                      <div className="knot-meta">
+                        <span className="knot-date">No relevant knots</span>
+                      </div>
+                      <p className="knot-summary">
+                        Nothing relevant was found in Hindsight memory for this rule.
+                      </p>
+                    </div>
+                  </li>
+                ) : (
+                  knots.map((knot, idx) => {
+                    const expanded = expandedKnotId === knot.memory_id;
+                    const frayedHere = frayIndex !== -1 && idx >= frayIndex;
+                    return (
+                      <li key={knot.memory_id} className="knot-item">
+                        <span
+                          className={`knot-segment ${frayedHere ? 'is-frayed' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={`knot-dot role-${knot.role}`}
+                          aria-hidden="true"
+                        />
+                        <button
+                          type="button"
+                          className="knot-btn"
+                          aria-expanded={expanded}
+                          onClick={() =>
+                            setExpandedKnotId(expanded ? null : knot.memory_id)
+                          }
+                        >
+                          <div className="knot-meta">
+                            <span className="knot-date">{formatDate(knot.occurred_at)}</span>
+                            <span className="knot-source">{knot.source_id}</span>
+                            <span className="knot-role">{knot.role}</span>
+                          </div>
+                          <p className="knot-summary">{knot.summary}</p>
+                          {knot.is_fray_point && (
+                            <div className="fray-callout">
+                              Cord frays here — later record shows the original reason ended.
+                            </div>
+                          )}
+                          {!knot.is_fray_point && frayedHere && (
+                            <div className="fray-callout">Post-expiry confirmation</div>
+                          )}
+                        </button>
+
+                        {expanded && (
+                          <div className="source-drawer" role="region" aria-label={`Source ${knot.source_id}`}>
+                            <p className="source-serif">{knot.source_text}</p>
+                            <p className="source-footnote">
+                              Author: {knot.author} · Context: {knot.context || 'record'} · Memory ID:{' '}
+                              {knot.memory_id}
+                            </p>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })
+                )}
+              </ol>
+
+              {/* Verdict tag tied to the bottom of the cord */}
+              <div className="verdict-tag-wrap">
+                <span
+                  className={`verdict-tie ${frayIndex !== -1 ? 'is-frayed' : ''}`}
+                  style={
+                    frayIndex !== -1
+                      ? {
+                          background:
+                            'repeating-linear-gradient(to bottom, var(--cord) 0px, var(--cord) 6px, transparent 6px, transparent 12px)',
+                        }
+                      : undefined
+                  }
+                  aria-hidden="true"
+                />
+                <div className="verdict-tag">
+                  <div className="verdict-header">
+                    <span className="tag-grommet" aria-hidden="true" />
+                    <span className={`verdict-stamp ${verdictClass(verified?.verdict)}`}>
+                      <VerdictShape verdict={verified?.verdict} />
+                      <span>
+                        {verified?.verdict ? verified.verdict : 'Verdict withheld (rate limit)'}
+                      </span>
+                    </span>
+                  </div>
+                  <p className="verdict-summary">
+                    {verified?.verdict_withheld_reason ||
+                      verified?.what_was_found ||
+                      'Inspection completed.'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Under the tag */}
+              <div className="under-tag">
+                {verified?.guardrail_notes?.length > 0 && (
+                  <div className="alert-box">
+                    <strong>Guardrails applied:</strong>
+                    <ul className="detail-list">
+                      {verified.guardrail_notes.map((note, i) => (
+                        <li key={i}>{note}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="detail-block">
+                  <h3>What is missing &amp; who to ask</h3>
+                  <p style={{ margin: '0.25rem 0' }}>
+                    <strong>Missing:</strong>{' '}
+                    {verified?.what_is_missing?.length
+                      ? verified.what_is_missing.join('; ')
+                      : 'No missing evidence flagged.'}
+                  </p>
+                  <p style={{ margin: '0.25rem 0' }}>
+                    <strong>Who to ask:</strong>{' '}
+                    {verified?.who_to_ask?.length
+                      ? verified.who_to_ask.join(', ')
+                      : 'Rule owner / operations lead'}
+                  </p>
+                </div>
+
+                {suggestions.length > 0 && (
+                  <div className="detail-block">
+                    <h3>Closest known rules</h3>
+                    <div className="form-row">
+                      {suggestions.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => {
+                            setQuestion(s.question);
+                            inspectRule(s.question);
+                          }}
+                        >
+                          {s.id}: {s.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Teaching path on Ask someone */}
+                {(verified?.verdict === 'Ask someone' || !verified?.verdict) && (
+                  <div className="detail-block">
+                    <h3>Teach the missing reason</h3>
+                    <p style={{ margin: '0 0 0.65rem', color: 'var(--ink-muted)' }}>
+                      Know why this rule exists? Record it into Hindsight and immediately re-run the same check.
+                    </p>
+                    <form className="inline-form" onSubmit={handleTeach}>
+                      <div className="form-row">
+                        <input
+                          className="field"
+                          type="text"
+                          placeholder="Your name (e.g. Priya Nair)"
+                          value={teachActor}
+                          onChange={(e) => setTeachActor(e.target.value)}
+                          disabled={teachBusy}
+                        />
+                        <input
+                          className="field"
+                          type="text"
+                          placeholder="Source ID (optional, e.g. DEC-201)"
+                          value={teachSourceId}
+                          onChange={(e) => setTeachSourceId(e.target.value)}
+                          disabled={teachBusy}
+                        />
+                      </div>
+                      <textarea
+                        className="field"
+                        rows={2}
+                        placeholder="Why does this rule exist (or why has that reason ended)?"
+                        value={teachReason}
+                        onChange={(e) => setTeachReason(e.target.value)}
+                        disabled={teachBusy}
+                      />
+                      <div>
+                        <button type="submit" className="btn-primary" disabled={teachBusy}>
+                          {teachBusy ? 'Retaining & re-checking...' : 'Record reason & re-ask'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {/* Human Approve / Override / Correct */}
+                <div className="detail-block">
+                  <h3>Human sign-off</h3>
+                  {activeCase.decisions?.length > 0 && (
+                    <div style={{ marginBottom: '0.75rem' }}>
+                      {activeCase.decisions.map((dec) => (
+                        <div key={dec.id} className="decision-row">
+                          <strong>{dec.actor_name}</strong> ({dec.action} → {dec.verdict}):{' '}
+                          {dec.reason}
+                          {dec.supersedes_decision_id && (
+                            <span style={{ color: 'var(--ink-muted)' }}>
+                              {' '}
+                              [supersedes {dec.supersedes_decision_id}]
+                            </span>
+                          )}{' '}
+                          <button
+                            type="button"
+                            className="btn-link"
+                            style={{ marginLeft: '0.5rem', padding: '0.15rem 0.5rem', fontSize: '0.78rem' }}
+                            onClick={() => setCorrectingId(dec.id)}
+                          >
+                            Correct
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="inline-form">
+                    {correctingId && (
+                      <div className="alert-box">
+                        Recording a correction that supersedes decision <code>{correctingId}</code>.
+                      </div>
+                    )}
+                    <div className="form-row">
+                      <input
+                        className="field"
+                        type="text"
+                        placeholder="Your name (required)"
+                        value={actorName}
+                        onChange={(e) => setActorName(e.target.value)}
+                        disabled={decisionBusy}
+                      />
+                      <select
+                        className="field"
+                        aria-label="Verdict if overriding or correcting"
+                        value={overrideVerdict}
+                        onChange={(e) => setOverrideVerdict(e.target.value)}
+                        disabled={decisionBusy}
+                      >
+                        <option value="Keep">Keep</option>
+                        <option value="Safe to remove">Safe to remove</option>
+                        <option value="Ask someone">Ask someone</option>
+                      </select>
+                    </div>
+                    <input
+                      className="field"
+                      type="text"
+                      placeholder="One-line reason for this decision"
+                      value={decisionReason}
+                      onChange={(e) => setDecisionReason(e.target.value)}
+                      disabled={decisionBusy}
+                    />
+                    <div className="form-row">
+                      {!correctingId ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={decisionBusy}
+                            onClick={() => handleDecision('approve')}
+                          >
+                            {decisionBusy ? 'Saving...' : 'Approve verdict'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={decisionBusy}
+                            onClick={() => handleDecision('override')}
+                          >
+                            Override with selected verdict
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={decisionBusy}
+                            onClick={() => handleDecision('correct')}
+                          >
+                            {decisionBusy ? 'Saving...' : 'Record correction'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setCorrectingId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Band room exchange */}
+                <div className="detail-block">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <h3 style={{ margin: 0 }}>Band room exchange</h3>
+                    {activeCase.room_url && (
+                      <a href={activeCase.room_url} target="_blank" rel="noreferrer">
+                        Open Band room ({activeCase.room_id?.slice(0, 8)}…)
+                      </a>
+                    )}
+                  </div>
+                  {transcript.length === 0 ? (
+                    <p style={{ color: 'var(--ink-muted)' }}>No Band room messages recorded for this run.</p>
+                  ) : (
+                    <ul className="band-log">
+                      {transcript.map((item, idx) => (
+                        <li key={item.id || idx}>
+                          <span className="speaker-tag">{item.speaker}</span>
+                          <span>{item.content}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      )}
+    </div>
+  );
+}
