@@ -1,0 +1,14 @@
+# Copy to agent_config.yaml (git-ignored) and fill in your three Band remote agent credentials.
+agents:
+  intake:
+    agent_id: "your-intake-agent-uuid"
+    api_key: "your-intake-api-key"
+    handle: "your-org/intake"
+  historian:
+    agent_id: "your-historian-agent-uuid"
+    api_key: "your-historian-api-key"
+    handle: "your-org/historian"
+  challenger:
+    agent_id: "your-challenger-agent-uuid"
+    api_key: "your-challenger-api-key"
+    handle: "your-org/challenger"
