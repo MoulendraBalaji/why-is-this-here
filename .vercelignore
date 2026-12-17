@@ -1,0 +1,13 @@
+.venv/
+.git/
+.env
+.env.*
+agent_config.yaml
+web/node_modules/
+web/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*.db
+tests/
+scripts/

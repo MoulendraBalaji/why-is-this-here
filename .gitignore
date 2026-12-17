@@ -24,3 +24,6 @@ web/.vite/
 
 # Vercel
 .vercel/
+
+.vercel
+.env*
