@@ -1,0 +1,193 @@
+"""Tests for FastAPI endpoints, SQLite state, duplicate submit, Band stall, teaching, and corrections."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+
+import api.main as api_main
+from agents.band_agents import BandStallError
+from api.db import AppDatabase
+from api.service import CaseService
+from memory.models import MemoryRecord, RecallBundle, Verdict, VerifiedVerdict
+
+
+def _make_test_client(tmp_path: Path, coordinator: MagicMock, memory_store: MagicMock, llm: MagicMock) -> TestClient:
+    db = AppDatabase(db_path=tmp_path / "test.db")
+    svc = CaseService(db=db, memory_store=memory_store, llm=llm, coordinator=coordinator)
+    api_main._service = svc
+    return TestClient(api_main.app)
+
+
+def test_duplicate_submit_and_decision_dedup(tmp_path: Path) -> None:
+    mem = MemoryRecord(
+        id="mem-dec-019",
+        text="30s retry delay prevents double charges.",
+        source_text="INC-204 full source text",
+        context="decision note",
+        occurred_at="2025-02-15T16:30:00Z",
+        source_id="DEC-019",
+        author="Priya Nair",
+        score=0.98,
+    )
+    bundle = RecallBundle(query="30s delay", memories=[mem])
+    verified = VerifiedVerdict(
+        verdict=Verdict.KEEP,
+        reason_memory_ids=["mem-dec-019"],
+        what_was_found="30s delay prevents double charges.",
+    )
+
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.return_value = {
+        "room_id": "room-123",
+        "room_url": "https://app.band.ai/chats/room-123",
+        "historian_payload": {"bundle": bundle.model_dump(mode="json"), "historian": None},
+        "challenger_payload": {"challenger": None, "verified": verified.model_dump(mode="json")},
+        "transcript": [{"speaker": "Intake", "content": "Opened case"}],
+    }
+    coordinator.fetch_room_transcript.return_value = [
+        {"speaker": "Intake", "content": "Opened case"},
+        {"speaker": "Intake", "content": "Human decision recorded"},
+    ]
+
+    memory_store = MagicMock()
+    memory_store.health_check.return_value = {"ok": True}
+    llm = MagicMock()
+    llm.answer_without_memory.return_value = "Without company context, check retry idempotency first."
+
+    client = _make_test_client(tmp_path, coordinator, memory_store, llm)
+
+    # Double submit with same client_request_id
+    r1 = client.post("/api/cases", json={"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
+    r2 = client.post("/api/cases", json={"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r1.json()["id"] == r2.json()["id"]
+    assert coordinator.run_case_in_room.call_count == 1
+
+    case_id = r1.json()["id"]
+
+    # Double click on Approve -> only 1 retain
+    d1 = client.post(
+        f"/api/cases/{case_id}/decide",
+        json={"actor_name": "Priya Nair", "action": "approve", "reason": "Confirmed still needed"},
+    )
+    d2 = client.post(
+        f"/api/cases/{case_id}/decide",
+        json={"actor_name": "Priya Nair", "action": "approve", "reason": "Confirmed still needed"},
+    )
+    assert d1.status_code == 200
+    assert d2.status_code == 200
+    assert memory_store.retain_record.call_count == 1
+    assert len(d2.json()["decisions"]) == 1
+
+    # Mistaken decision -> retain a correction that supersedes it; keep history
+    first_dec_id = d2.json()["decisions"][0]["id"]
+    d3 = client.post(
+        f"/api/cases/{case_id}/decide",
+        json={
+            "actor_name": "Karthik Reddy",
+            "action": "correct",
+            "reason": "Idempotency v3 just shipped in prod",
+            "override_verdict": "Safe to remove",
+            "supersedes_decision_id": first_dec_id,
+        },
+    )
+    assert d3.status_code == 200
+    assert memory_store.retain_record.call_count == 2
+    assert len(d3.json()["decisions"]) == 2
+    assert d3.json()["decisions"][1]["supersedes_decision_id"] == first_dec_id
+
+    # Memory switch (sequential no-memory comparison)
+    cmp_res = client.post(f"/api/cases/{case_id}/no-memory")
+    assert cmp_res.status_code == 200
+    assert "idempotency" in cmp_res.json()["no_memory_answer"]
+
+
+def test_band_stall_shows_stalled_step_and_allows_retry(tmp_path: Path) -> None:
+    bundle = RecallBundle(query="friday dispatch", memories=[])
+    verified = VerifiedVerdict(verdict=Verdict.ASK_SOMEONE, what_was_found="Retried successfully.")
+
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.side_effect = [
+        BandStallError("Challenger", "room-stall-1", "Band room stalled at Challenger after 30s."),
+        {
+            "room_id": "room-stall-1",
+            "room_url": "https://app.band.ai/chats/room-stall-1",
+            "historian_payload": {"bundle": bundle.model_dump(mode="json"), "historian": None},
+            "challenger_payload": {"challenger": None, "verified": verified.model_dump(mode="json")},
+            "transcript": [],
+        },
+    ]
+
+    client = _make_test_client(tmp_path, coordinator, MagicMock(), MagicMock())
+    res = client.post("/api/cases", json={"question": "Can I remove Friday rule?"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "stalled"
+    assert body["stalled_step"] == "Challenger"
+    assert body["verdict"] == "Ask someone"
+
+    retried = client.post(f"/api/cases/{body['id']}/retry")
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "completed"
+
+
+def test_teaching_path_retains_and_reruns(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("api.service.time.sleep", lambda _: None)
+    empty_bundle = RecallBundle(query="Annapurna Dairy", memories=[])
+    ask_verdict = VerifiedVerdict(verdict=Verdict.ASK_SOMEONE, what_was_found="Nothing recorded.")
+
+    taught_mem = MemoryRecord(
+        id="mem-taught-1",
+        text="Requires 2nd finance sign-off for raw milk invoices > ₹50,000.",
+        source_text="TAUGHT REASON: Requires 2nd finance sign-off.",
+        context="decision note",
+        occurred_at="2026-12-17T10:00:00Z",
+        source_id="TEACH-1",
+        author="Priya Nair",
+        score=0.99,
+    )
+    taught_bundle = RecallBundle(query="Annapurna Dairy", memories=[taught_mem])
+    keep_verdict = VerifiedVerdict(
+        verdict=Verdict.KEEP,
+        reason_memory_ids=["mem-taught-1"],
+        what_was_found="Taught reason shows dual sign-off prevents invoice fraud.",
+    )
+
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.side_effect = [
+        {
+            "room_id": "room-teach-1",
+            "room_url": "https://app.band.ai/chats/room-teach-1",
+            "historian_payload": {"bundle": empty_bundle.model_dump(mode="json"), "historian": None},
+            "challenger_payload": {"challenger": None, "verified": ask_verdict.model_dump(mode="json")},
+            "transcript": [],
+        },
+        {
+            "room_id": "room-teach-2",
+            "room_url": "https://app.band.ai/chats/room-teach-2",
+            "historian_payload": {"bundle": taught_bundle.model_dump(mode="json"), "historian": None},
+            "challenger_payload": {"challenger": None, "verified": keep_verdict.model_dump(mode="json")},
+            "transcript": [],
+        },
+    ]
+
+    memory_store = MagicMock()
+    client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
+
+    first = client.post("/api/cases", json={"question": "Can I remove second approval for Annapurna Dairy?"})
+    assert first.json()["verdict"] == "Ask someone"
+
+    taught = client.post(
+        f"/api/cases/{first.json()['id']}/teach",
+        json={
+            "actor_name": "Priya Nair",
+            "reason_text": "Requires 2nd finance sign-off for dairy invoices above ₹50,000 after 2024 audit.",
+        },
+    )
+    assert taught.status_code == 200
+    assert taught.json()["verdict"] == "Keep"
+    assert memory_store.retain_record.call_count == 1

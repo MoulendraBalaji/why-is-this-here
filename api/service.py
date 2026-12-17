@@ -1,0 +1,381 @@
+"""Case orchestration service: Hindsight + Band room + Groq + SQLite + structured logging."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from agents.band_agents import BandRoomCoordinator, BandStallError
+from agents.band_config import BandConfigurationError
+from agents.llm import GroqJsonClient
+from api.db import AppDatabase
+from memory.hindsight_store import HindsightMemoryStore, HindsightServiceError
+from memory.models import RecallBundle, RetainRecordInput, Verdict, VerifiedVerdict
+
+logger = logging.getLogger("why_is_this_here.case")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _build_timeline_knots(
+    bundle: RecallBundle,
+    verified: VerifiedVerdict,
+) -> list[dict[str, Any]]:
+    reason_set = set(verified.reason_memory_ids)
+    expiry_set = set(verified.expiry_memory_ids)
+    contradiction_set = set(verified.contradiction_memory_ids)
+    claims_by_mid: dict[str, list[str]] = {}
+    claim_kinds: dict[str, str] = {}
+    for c in verified.valid_claims:
+        claims_by_mid.setdefault(c.memory_id, []).append(c.claim)
+        claim_kinds.setdefault(c.memory_id, c.kind)
+
+    knots: list[dict[str, Any]] = []
+    for mem in bundle.memories:
+        if mem.id in expiry_set:
+            role = "expiry"
+        elif mem.id in contradiction_set:
+            role = "contradiction"
+        elif mem.id in reason_set:
+            role = "reason"
+        else:
+            role = claim_kinds.get(mem.id) or (mem.context or "evidence")
+
+        knots.append(
+            {
+                "memory_id": mem.id,
+                "occurred_at": mem.occurred_at,
+                "context": mem.context,
+                "source_id": mem.source_id or mem.document_id or mem.id[:8],
+                "author": mem.author or "Unknown",
+                "summary": mem.text,
+                "source_text": mem.source_text,
+                "role": role,
+                "is_fray_point": mem.id == verified.fray_at_memory_id,
+                "claims": claims_by_mid.get(mem.id, []),
+                "score": mem.score,
+            }
+        )
+    knots.sort(key=lambda k: (k["occurred_at"] or "9999", k["memory_id"]))
+    return knots
+
+
+class CaseService:
+    """Coordinates case evaluation, retries, human decisions, teaching, and no-memory comparison."""
+
+    def __init__(
+        self,
+        *,
+        db: AppDatabase | None = None,
+        memory_store: HindsightMemoryStore | None = None,
+        llm: GroqJsonClient | None = None,
+        coordinator: BandRoomCoordinator | None = None,
+    ) -> None:
+        self.db = db or AppDatabase()
+        self.memory_store = memory_store or HindsightMemoryStore()
+        self.llm = llm or GroqJsonClient()
+        self._coordinator = coordinator
+
+    def _get_coordinator(self) -> BandRoomCoordinator:
+        if self._coordinator is not None:
+            return self._coordinator
+        return BandRoomCoordinator(memory_store=self.memory_store, llm=self.llm)
+
+    def submit_case(
+        self,
+        *,
+        question: str,
+        client_request_id: str | None = None,
+        include_no_memory: bool = False,
+    ) -> dict[str, Any]:
+        cleaned = question.strip()
+        if not cleaned:
+            raise ValueError("Question cannot be empty.")
+
+        if client_request_id:
+            existing = self.db.get_case_by_request_id(client_request_id)
+            if existing is not None:
+                logger.info(
+                    '{"event":"duplicate_submit_deduped","client_request_id":"%s","case_id":"%s"}',
+                    client_request_id,
+                    existing["id"],
+                )
+                return existing
+
+        case_id = f"case_{uuid.uuid4().hex[:12]}"
+        reserved = self.db.reserve_case(
+            case_id=case_id,
+            client_request_id=client_request_id,
+            question=cleaned,
+        )
+        if not reserved and client_request_id:
+            existing = self.db.get_case_by_request_id(client_request_id)
+            if existing is not None:
+                return existing
+
+        return self._execute_case(
+            case_id=case_id,
+            question=cleaned,
+            existing_room_id=None,
+            include_no_memory=include_no_memory,
+        )
+
+    def retry_case(self, case_id: str) -> dict[str, Any]:
+        existing = self.db.get_case(case_id)
+        if not existing:
+            raise KeyError(f"Case '{case_id}' not found")
+        return self._execute_case(
+            case_id=case_id,
+            question=existing["question"],
+            existing_room_id=existing.get("room_id"),
+            include_no_memory=False,
+        )
+
+    def _execute_case(
+        self,
+        *,
+        case_id: str,
+        question: str,
+        existing_room_id: str | None,
+        include_no_memory: bool,
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        try:
+            coordinator = self._get_coordinator()
+            room_res = coordinator.run_case_in_room(question, existing_room_id=existing_room_id)
+            bundle = RecallBundle.model_validate(room_res["historian_payload"]["bundle"])
+            verified = VerifiedVerdict.model_validate(room_res["challenger_payload"]["verified"])
+            knots = _build_timeline_knots(bundle, verified)
+
+            payload = {
+                "historian": room_res["historian_payload"].get("historian"),
+                "challenger": room_res["challenger_payload"].get("challenger"),
+                "verified": verified.model_dump(mode="json"),
+                "knots": knots,
+                "transcript": room_res.get("transcript", []),
+                "suggestions": self.db.suggest_rules(question) if verified.verdict == Verdict.ASK_SOMEONE else [],
+            }
+            verdict_val = verified.verdict.value if verified.verdict else None
+
+            no_memory_ans = None
+            if include_no_memory:
+                # Sequential after the memory-backed pass to respect Groq TPM limits
+                no_memory_ans = self.llm.answer_without_memory(question)
+
+            self.db.save_case_result(
+                case_id=case_id,
+                status="completed",
+                room_id=room_res["room_id"],
+                room_url=room_res["room_url"],
+                verdict=verdict_val,
+                payload=payload,
+                no_memory_answer=no_memory_ans,
+            )
+            logger.info(
+                '{"event":"case_completed","case_id":"%s","room_id":"%s","verdict":%r,"recalled":%d,"rejected":%d,"duration_ms":%d}',
+                case_id,
+                room_res["room_id"],
+                verdict_val,
+                len(bundle.memories),
+                len(verified.rejected_invented_ids),
+                int((time.monotonic() - t0) * 1000),
+            )
+        except BandStallError as exc:
+            self.db.save_case_result(
+                case_id=case_id,
+                status="stalled",
+                room_id=exc.room_id,
+                room_url=f"https://app.band.ai/chats/{exc.room_id}",
+                verdict=Verdict.ASK_SOMEONE.value,
+                stalled_step=exc.stalled_step,
+                error_message=str(exc),
+                payload={
+                    "verified": VerifiedVerdict(
+                        verdict=Verdict.ASK_SOMEONE,
+                        what_was_found=str(exc),
+                        what_is_missing=[f"{exc.stalled_step} response inside Band room"],
+                        who_to_ask=["Operator running Band agents"],
+                        guardrail_notes=[f"Band handoff stalled at {exc.stalled_step}."],
+                    ).model_dump(mode="json"),
+                    "knots": [],
+                    "transcript": [],
+                },
+            )
+        except BandConfigurationError as exc:
+            self.db.save_case_result(
+                case_id=case_id,
+                status="error",
+                verdict=Verdict.ASK_SOMEONE.value,
+                stalled_step="BandConfig",
+                error_message=str(exc),
+                payload={
+                    "verified": VerifiedVerdict(
+                        verdict=Verdict.ASK_SOMEONE,
+                        what_was_found=str(exc),
+                        what_is_missing=["Three Band agent credentials (Intake, Historian, Challenger)"],
+                        who_to_ask=["Team lead / app.band.ai/agents setup"],
+                    ).model_dump(mode="json"),
+                    "knots": [],
+                    "transcript": [],
+                },
+            )
+        except Exception as exc:
+            logger.exception("Unhandled error in case %s", case_id)
+            self.db.save_case_result(
+                case_id=case_id,
+                status="error",
+                verdict=Verdict.ASK_SOMEONE.value,
+                error_message=str(exc),
+                payload={
+                    "verified": VerifiedVerdict(
+                        verdict=Verdict.ASK_SOMEONE,
+                        what_was_found=f"Service error: {exc}",
+                        what_is_missing=["Completed evaluation"],
+                        who_to_ask=["Engineering on-call"],
+                    ).model_dump(mode="json"),
+                    "knots": [],
+                    "transcript": [],
+                },
+            )
+
+        return self.db.get_case(case_id)  # type: ignore[return-value]
+
+    def run_no_memory_comparison(self, case_id: str) -> dict[str, Any]:
+        case = self.db.get_case(case_id)
+        if not case:
+            raise KeyError(f"Case '{case_id}' not found")
+        if not case.get("no_memory_answer"):
+            answer = self.llm.answer_without_memory(case["question"])
+            self.db.set_no_memory_answer(case_id, answer)
+        return self.db.get_case(case_id)  # type: ignore[return-value]
+
+    def decide_case(
+        self,
+        *,
+        case_id: str,
+        actor_name: str,
+        action: str,
+        reason: str,
+        override_verdict: str | None = None,
+        supersedes_decision_id: str | None = None,
+    ) -> dict[str, Any]:
+        case = self.db.get_case(case_id)
+        if not case:
+            raise KeyError(f"Case '{case_id}' not found")
+
+        actor = actor_name.strip()
+        why = reason.strip()
+        if not actor or not why:
+            raise ValueError("Named human actor and one-line reason are required.")
+
+        existing_decisions = case.get("decisions", [])
+        if existing_decisions and not supersedes_decision_id and action != "correct":
+            # Guard against duplicate decision retains on double-click
+            last = existing_decisions[-1]
+            if last["actor_name"] == actor and last["reason"] == why and last["action"] == action:
+                return case
+
+        final_verdict = override_verdict or case.get("verdict") or Verdict.ASK_SOMEONE.value
+        decision_id = f"dec_{uuid.uuid4().hex[:10]}"
+        doc_id = f"decision-{case_id}-{decision_id}"
+        supersede_note = f" (supersedes {supersedes_decision_id})" if supersedes_decision_id else ""
+
+        content = (
+            f"HUMAN DECISION ({action.upper()}{supersede_note}) on {case['question']} | "
+            f"By: {actor} | Verdict applied: {final_verdict} | Reason: {why}"
+        )
+        self.memory_store.retain_record(
+            RetainRecordInput(
+                document_id=doc_id,
+                content=content,
+                context="human decision",
+                timestamp=_utc_now(),
+                source_id=decision_id.upper(),
+                author=actor,
+                tags=["human_decision:true", f"case:{case_id}"],
+                metadata={
+                    "case_id": case_id,
+                    "action": action,
+                    "verdict": final_verdict,
+                    "supersedes_decision_id": supersedes_decision_id or "",
+                },
+            )
+        )
+
+        self.db.add_decision(
+            decision_id=decision_id,
+            case_id=case_id,
+            actor_name=actor,
+            action=action,
+            verdict=final_verdict,
+            reason=why,
+            retained_document_id=doc_id,
+            supersedes_decision_id=supersedes_decision_id,
+        )
+
+        if case.get("room_id"):
+            try:
+                self._get_coordinator().post_human_decision(
+                    room_id=case["room_id"],
+                    actor_name=actor,
+                    action=action,
+                    reason=why,
+                    verdict=final_verdict,
+                )
+                transcript = self._get_coordinator().fetch_room_transcript(case["room_id"])
+                payload = dict(case.get("payload") or {})
+                payload["transcript"] = transcript
+                self.db.save_case_result(
+                    case_id=case_id,
+                    status=case["status"],
+                    verdict=final_verdict,
+                    payload=payload,
+                )
+            except Exception as exc:
+                logger.warning("Could not post decision to Band room %s: %s", case["room_id"], exc)
+
+        return self.db.get_case(case_id)  # type: ignore[return-value]
+
+    def teach_missing_reason(
+        self,
+        *,
+        case_id: str,
+        actor_name: str,
+        reason_text: str,
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        case = self.db.get_case(case_id)
+        if not case:
+            raise KeyError(f"Case '{case_id}' not found")
+
+        actor = actor_name.strip()
+        text = reason_text.strip()
+        if not actor or not text:
+            raise ValueError("Your name and the missing reason are required.")
+
+        src = (source_id or f"TEACH-{uuid.uuid4().hex[:6].upper()}").strip()
+        doc_id = f"taught-{case_id}-{uuid.uuid4().hex[:8]}"
+        self.memory_store.retain_record(
+            RetainRecordInput(
+                document_id=doc_id,
+                content=f"TAUGHT REASON | {src} by {actor}: For rule '{case['question']}' — {text}",
+                context="decision note",
+                timestamp=_utc_now(),
+                source_id=src,
+                author=actor,
+                tags=["taught:true", f"case:{case_id}"],
+                metadata={"case_id": case_id, "taught": "true"},
+            )
+        )
+        # Allow Hindsight indexing before re-running the question
+        time.sleep(2.5)
+        return self.submit_case(
+            question=case["question"],
+            client_request_id=f"teach_rerun_{case_id}_{uuid.uuid4().hex[:8]}",
+            include_no_memory=False,
+        )

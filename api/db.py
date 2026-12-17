@@ -1,0 +1,242 @@
+"""SQLite persistence for rules, cases, decisions, and duplicate-submit locks."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+from data.tiffinly_seed import SAMPLE_RULES
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def default_db_path() -> Path:
+    if os.environ.get("APP_DB_PATH"):
+        return Path(os.environ["APP_DB_PATH"])
+    if os.environ.get("VERCEL"):
+        return Path("/tmp/why_is_this_here.db")
+    return ROOT / "data" / "app.db"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class AppDatabase:
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path or default_db_path()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS rules (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cases (
+                    id TEXT PRIMARY KEY,
+                    client_request_id TEXT UNIQUE,
+                    question TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    stalled_step TEXT,
+                    error_message TEXT,
+                    room_id TEXT,
+                    room_url TEXT,
+                    verdict TEXT,
+                    payload_json TEXT NOT NULL,
+                    no_memory_answer TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS decisions (
+                    id TEXT PRIMARY KEY,
+                    case_id TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    supersedes_decision_id TEXT,
+                    retained_document_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(case_id) REFERENCES cases(id)
+                );
+                """
+            )
+            now = _utc_now()
+            for rule in SAMPLE_RULES:
+                conn.execute(
+                    "INSERT OR IGNORE INTO rules (id, title, question, created_at) VALUES (?, ?, ?, ?)",
+                    (rule["id"], rule["title"], rule["question"], now),
+                )
+
+    def list_rules(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, title, question, created_at FROM rules ORDER BY id").fetchall()
+            return [dict(r) for r in rows]
+
+    def suggest_rules(self, query: str, limit: int = 3) -> list[dict[str, Any]]:
+        rules = self.list_rules()
+        q = query.lower().strip()
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for rule in rules:
+            hay = f"{rule['title']} {rule['question']}".lower()
+            ratio = SequenceMatcher(None, q, hay).ratio()
+            overlap = len(set(q.split()) & set(hay.split())) * 0.25
+            scored.append((ratio + overlap, rule))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in scored[:limit]]
+
+    def get_case_by_request_id(self, client_request_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM cases WHERE client_request_id = ?",
+                (client_request_id,),
+            ).fetchone()
+            return self._hydrate_case(conn, row) if row else None
+
+    def get_case(self, case_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
+            return self._hydrate_case(conn, row) if row else None
+
+    def reserve_case(self, *, case_id: str, client_request_id: str | None, question: str) -> bool:
+        """Atomically reserve a client_request_id so duplicate submits map to the same case."""
+        now = _utc_now()
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO cases (
+                        id, client_request_id, question, status, payload_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'running', '{}', ?, ?)
+                    """,
+                    (case_id, client_request_id, question, now, now),
+                )
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def save_case_result(
+        self,
+        *,
+        case_id: str,
+        status: str,
+        payload: dict[str, Any],
+        room_id: str | None = None,
+        room_url: str | None = None,
+        verdict: str | None = None,
+        stalled_step: str | None = None,
+        error_message: str | None = None,
+        no_memory_answer: str | None = None,
+    ) -> None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE cases
+                SET status = ?,
+                    stalled_step = ?,
+                    error_message = ?,
+                    room_id = COALESCE(?, room_id),
+                    room_url = COALESCE(?, room_url),
+                    verdict = ?,
+                    payload_json = ?,
+                    no_memory_answer = COALESCE(?, no_memory_answer),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    stalled_step,
+                    error_message,
+                    room_id,
+                    room_url,
+                    verdict,
+                    json.dumps(payload, ensure_ascii=False),
+                    no_memory_answer,
+                    now,
+                    case_id,
+                ),
+            )
+
+    def set_no_memory_answer(self, case_id: str, answer: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE cases SET no_memory_answer = ?, updated_at = ? WHERE id = ?",
+                (answer, _utc_now(), case_id),
+            )
+
+    def add_decision(
+        self,
+        *,
+        decision_id: str,
+        case_id: str,
+        actor_name: str,
+        action: str,
+        verdict: str,
+        reason: str,
+        retained_document_id: str,
+        supersedes_decision_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO decisions (
+                    id, case_id, actor_name, action, verdict, reason,
+                    supersedes_decision_id, retained_document_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    decision_id,
+                    case_id,
+                    actor_name,
+                    action,
+                    verdict,
+                    reason,
+                    supersedes_decision_id,
+                    retained_document_id,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+            return dict(row)
+
+    def list_decisions(self, case_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM decisions WHERE case_id = ? ORDER BY created_at ASC",
+                (case_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def _hydrate_case(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        payload = json.loads(data.pop("payload_json") or "{}")
+        decisions = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM decisions WHERE case_id = ? ORDER BY created_at ASC",
+                (data["id"],),
+            ).fetchall()
+        ]
+        data["payload"] = payload
+        data["decisions"] = decisions
+        return data
