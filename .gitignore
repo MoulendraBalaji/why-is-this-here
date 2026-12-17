@@ -25,5 +25,12 @@ web/.vite/
 # Vercel
 .vercel/
 
+# Video artifacts & heavy deps
+video/node_modules/
+video/out/
+video/public/clips/
+.agents/
+
+
 .vercel
 .env*
