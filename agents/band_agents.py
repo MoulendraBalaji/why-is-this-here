@@ -293,6 +293,7 @@ class ChallengerAdapter(SimpleAdapter[Any]):
                 historian_payload=historian_payload,
                 llm=self.llm,
             )
+            result_payload["historian_payload"] = historian_payload
 
         plain = format_challenger_plain(result_payload)
         body = _encode_room_message(f"@{self.intake_label} {plain}", "challenger", result_payload)
@@ -421,20 +422,26 @@ class BandRoomCoordinator:
 
     def _await_websocket_turns(self, *, room_id: str, room_url: str) -> dict[str, Any]:
         intake_rc = self._rest(self.config.intake.api_key)
+        challenger_rc = self._rest(self.config.challenger.api_key)
         deadline = time.monotonic() + self.timeout_seconds
         hist_payload: dict[str, Any] | None = None
         chal_payload: dict[str, Any] | None = None
 
         while time.monotonic() < deadline:
-            msgs = intake_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data
-            for m in msgs:
+            # Challenger sees messages mentioning @Challenger (from Historian)
+            for m in challenger_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
                 wire = extract_wire_payload(getattr(m, "content", "") or "")
-                if not wire:
-                    continue
-                if wire.get("stage") == "historian":
+                if wire and wire.get("stage") == "historian":
                     hist_payload = wire.get("data")
-                elif wire.get("stage") == "challenger":
-                    chal_payload = wire.get("data")
+
+            # Intake sees messages mentioning @Intake (from Challenger)
+            for m in intake_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
+                wire = extract_wire_payload(getattr(m, "content", "") or "")
+                if wire and wire.get("stage") == "challenger":
+                    chal_data = wire.get("data") or {}
+                    if hist_payload is None and isinstance(chal_data.get("historian_payload"), dict):
+                        hist_payload = chal_data["historian_payload"]
+                    chal_payload = chal_data
 
             if hist_payload is not None and chal_payload is not None:
                 return {
@@ -444,7 +451,7 @@ class BandRoomCoordinator:
                     "challenger_payload": chal_payload,
                     "transcript": self.fetch_room_transcript(room_id),
                 }
-            time.sleep(1.0)
+            time.sleep(0.8)
 
         stalled_step = "Historian" if hist_payload is None else "Challenger"
         raise BandStallError(
@@ -481,10 +488,22 @@ class BandRoomCoordinator:
         )
 
     def fetch_room_transcript(self, room_id: str) -> list[dict[str, Any]]:
-        intake_rc = self._rest(self.config.intake.api_key)
-        msgs = intake_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data
+        seen_ids: set[str] = set()
+        raw_msgs: list[Any] = []
+        for identity in (self.config.historian, self.config.challenger, self.config.intake):
+            try:
+                rc = self._rest(identity.api_key)
+                for m in rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
+                    mid = getattr(m, "id", "") or ""
+                    if mid and mid not in seen_ids:
+                        seen_ids.add(mid)
+                        raw_msgs.append(m)
+            except Exception as exc:
+                logger.debug("fetch_room_transcript(%s) ignored: %s", identity.role, exc)
+
+        raw_msgs.sort(key=lambda m: str(getattr(m, "inserted_at", "") or ""))
         transcript: list[dict[str, Any]] = []
-        for m in msgs:
+        for m in raw_msgs:
             sender_id = getattr(m, "sender_id", "") or ""
             if sender_id == self.config.intake.agent_id:
                 speaker = "Intake"

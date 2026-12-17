@@ -24,12 +24,13 @@ const COLORS = {
 type DemoProps = {
   readonly title: string;
   readonly pitchLine: string;
-  readonly clip1TrimBeforeFrames: number;
-  readonly clip1DurationFrames: number;
-  readonly clip2TrimBeforeFrames: number;
-  readonly clip2DurationFrames: number;
-  readonly clip3TrimBeforeFrames: number;
-  readonly clip3DurationFrames: number;
+  readonly introFrames: number;
+  readonly beat1aFrames: number;
+  readonly beat1bFrames: number;
+  readonly beat2Frames: number;
+  readonly beat3aFrames: number;
+  readonly beat3bFrames: number;
+  readonly outroFrames: number;
 };
 
 const TitleAndRuleIncidentVerdict: React.FC<{
@@ -107,13 +108,7 @@ const TitleAndRuleIncidentVerdict: React.FC<{
       </div>
 
       {/* Short "rule -> incident -> verdict" animation */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 36,
-        }}
-      >
+      <div style={{ display: "flex", alignItems: "center", gap: 36 }}>
         <div
           style={{
             flex: 1,
@@ -229,7 +224,7 @@ const TitleAndRuleIncidentVerdict: React.FC<{
       </div>
 
       <div style={{ fontSize: 24, color: COLORS.muted }}>
-        Powered by Hindsight Cloud · Band multi-agent room · Groq
+        Hindsight Cloud memory · Band multi-agent room (Intake → Historian → Challenger) · Groq
       </div>
     </AbsoluteFill>
   );
@@ -247,17 +242,17 @@ const CaptionBanner: React.FC<{
         position: "absolute",
         left: 64,
         right: 64,
-        bottom: 36,
+        bottom: 32,
         backgroundColor: "rgba(23, 35, 31, 0.92)",
         color: "#F3F5F2",
-        padding: "18px 28px",
+        padding: "16px 26px",
         borderRadius: 8,
         borderLeft: `8px solid ${COLORS.tagYellow}`,
         display: "flex",
         alignItems: "center",
-        gap: 20,
+        gap: 18,
         fontFamily: "system-ui, -apple-system, sans-serif",
-        opacity: interpolate(frame, [0, 0.4 * fps], [0, 1], {
+        opacity: interpolate(frame, [0, 0.35 * fps], [0, 1], {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         }),
@@ -268,7 +263,7 @@ const CaptionBanner: React.FC<{
           backgroundColor: COLORS.tagYellow,
           color: COLORS.ink,
           fontWeight: 800,
-          fontSize: 20,
+          fontSize: 19,
           padding: "6px 14px",
           borderRadius: 4,
           whiteSpace: "nowrap",
@@ -276,7 +271,7 @@ const CaptionBanner: React.FC<{
       >
         {stepLabel}
       </span>
-      <span style={{ fontSize: 26, fontWeight: 500 }}>{caption}</span>
+      <span style={{ fontSize: 24, fontWeight: 500 }}>{caption}</span>
     </div>
   );
 };
@@ -305,7 +300,7 @@ const ClosingCard: React.FC<{ readonly pitchLine: string }> = ({ pitchLine }) =>
           padding: "10px 22px",
           borderRadius: 6,
           marginBottom: 32,
-          opacity: interpolate(frame, [0, 0.6 * fps], [0, 1], {
+          opacity: interpolate(frame, [0, 0.5 * fps], [0, 1], {
             extrapolateLeft: "clamp",
             extrapolateRight: "clamp",
           }),
@@ -335,76 +330,114 @@ const ClosingCard: React.FC<{ readonly pitchLine: string }> = ({ pitchLine }) =>
 export const DemoVideo: React.FC<DemoProps> = ({
   title,
   pitchLine,
-  clip1TrimBeforeFrames,
-  clip1DurationFrames,
-  clip2TrimBeforeFrames,
-  clip2DurationFrames,
-  clip3TrimBeforeFrames,
-  clip3DurationFrames,
+  introFrames,
+  beat1aFrames,
+  beat1bFrames,
+  beat2Frames,
+  beat3aFrames,
+  beat3bFrames,
+  outroFrames,
 }) => {
   const { fps } = useVideoConfig();
-  const introFrames = 7 * fps;
-  const outroFrames = 6 * fps;
 
-  const beat1Start = introFrames;
-  const beat2Start = beat1Start + clip1DurationFrames;
-  const beat3Start = beat2Start + clip2DurationFrames;
-  const outroStart = beat3Start + clip3DurationFrames;
+  const b1aStart = introFrames;
+  const b1bStart = b1aStart + beat1aFrames;
+  const b2Start = b1bStart + beat1bFrames;
+  const b3aStart = b2Start + beat2Frames;
+  const b3bStart = b3aStart + beat3aFrames;
+  const outroStart = b3bStart + beat3bFrames;
 
   return (
     <AbsoluteFill style={{ backgroundColor: COLORS.bg }}>
-      <Sequence name="Title & Rule-Incident-Verdict" durationInFrames={introFrames}>
+      <Sequence name="Intro: Title & Rule-Incident-Verdict" durationInFrames={introFrames}>
         <TitleAndRuleIncidentVerdict title={title} pitchLine={pitchLine} />
       </Sequence>
 
       <Sequence
-        name="Beat 1: Memory OFF vs Memory ON Keep"
-        from={beat1Start}
-        durationInFrames={clip1DurationFrames}
+        name="Beat 1A: Ask Payment Retry Rule"
+        from={b1aStart}
+        durationInFrames={beat1aFrames}
       >
         <Video
           src={staticFile("clips/beat1_memory_off_keep.mp4")}
-          trimBefore={clip1TrimBeforeFrames}
+          trimBefore={0}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
         <CaptionBanner
-          stepLabel="1-2 · MEMORY OFF vs ON"
-          caption="Generic LLM advice vs. recalled INC-204 double-charge history -> Verdict: KEEP."
+          stepLabel="1 · MEMORY OFF vs ON"
+          caption="Toggle side-by-side memory comparison and inspect the 30s payment retry delay."
+        />
+      </Sequence>
+
+      <Sequence
+        name="Beat 1B: Generic Answer vs Keep With INC-204"
+        from={b1bStart}
+        durationInFrames={beat1bFrames}
+      >
+        <Video
+          src={staticFile("clips/beat1_memory_off_keep.mp4")}
+          trimBefore={22 * fps}
+          playbackRate={0.62}
+          objectFit="contain"
+          style={{ width: "100%", height: "100%" }}
+        />
+        <CaptionBanner
+          stepLabel="2 · MEMORY ON -> KEEP"
+          caption="Left: generic LLM guesswork. Right: recalled LOG-209 / INC-204 double-charge trace -> KEEP."
         />
       </Sequence>
 
       <Sequence
         name="Beat 2: Friday Rule Frays & Human Approves"
-        from={beat2Start}
-        durationInFrames={clip2DurationFrames}
+        from={b2Start}
+        durationInFrames={beat2Frames}
       >
         <Video
           src={staticFile("clips/beat2_friday_fray_approve.mp4")}
-          trimBefore={clip2TrimBeforeFrames}
+          trimBefore={24 * fps}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
         <CaptionBanner
-          stepLabel="3 · EXPIRY DETECTED"
-          caption="Cord frays at DEC-112 (desk reopened Fridays) -> SAFE TO REMOVE -> Human approves."
+          stepLabel="3 · CORD FRAYS -> SAFE TO REMOVE"
+          caption="Cord frays at DEC-112 (desk reopened Fridays). Meera Krishnan approves & retains decision."
         />
       </Sequence>
 
       <Sequence
-        name="Beat 3: Ask Someone -> Teach Live -> Re-ask"
-        from={beat3Start}
-        durationInFrames={clip3DurationFrames}
+        name="Beat 3A: Vendor Approval Ask Someone & Live Teaching"
+        from={b3aStart}
+        durationInFrames={beat3aFrames}
       >
         <Video
           src={staticFile("clips/beat3_vendor_teach_rerun.mp4")}
-          trimBefore={clip3TrimBeforeFrames}
+          trimBefore={25 * fps}
+          playbackRate={1.08}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
         <CaptionBanner
-          stepLabel="4-5 · TEACHING LOOP"
-          caption="No record -> ASK SOMEONE. Record the missing reason live -> Re-ask -> Informed KEEP."
+          stepLabel="4 · ASK SOMEONE -> TEACH LIVE"
+          caption="Nothing recorded for Annapurna Dairy -> Ask someone. Record DEC-201 live into Hindsight."
+        />
+      </Sequence>
+
+      <Sequence
+        name="Beat 3B: Re-ask Now Returns Informed Keep"
+        from={b3bStart}
+        durationInFrames={beat3bFrames}
+      >
+        <Video
+          src={staticFile("clips/beat3_vendor_teach_rerun.mp4")}
+          trimBefore={54 * fps}
+          playbackRate={0.72}
+          objectFit="contain"
+          style={{ width: "100%", height: "100%" }}
+        />
+        <CaptionBanner
+          stepLabel="5 · ASK AGAIN -> IT KNOWS"
+          caption="Re-asking the exact same question now recalls DEC-201 and returns KEEP."
         />
       </Sequence>
 

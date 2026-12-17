@@ -82,7 +82,7 @@ def _transcode_webm_to_mp4(webm_path: Path, mp4_path: Path) -> float:
     return float(probe.stdout.strip())
 
 
-def record_all() -> None:
+def record_all(beat3_only: bool = False) -> None:
     load_dotenv(ROOT / ".env")
     try:
         load_band_team_config()
@@ -91,9 +91,15 @@ def record_all() -> None:
         sys.exit(2)
 
     CLIPS_DIR.mkdir(parents=True, exist_ok=True)
-    if RAW_DIR.exists():
-        shutil.rmtree(RAW_DIR)
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    if not beat3_only:
+        if RAW_DIR.exists():
+            shutil.rmtree(RAW_DIR)
+        RAW_DIR.mkdir(parents=True, exist_ok=True)
+    else:
+        b3_dir = RAW_DIR / "beat3"
+        if b3_dir.exists():
+            shutil.rmtree(b3_dir)
+        b3_dir.mkdir(parents=True, exist_ok=True)
 
     python_exe = str(ROOT / ".venv" / "Scripts" / "python.exe")
     env = os.environ.copy()
@@ -110,52 +116,56 @@ def record_all() -> None:
         _wait_for_server()
         time.sleep(3.0)  # Let Band WebSocket workers connect
 
+        v1_path = next((RAW_DIR / "beat1").glob("*.webm"), None)
+        v2_path = next((RAW_DIR / "beat2").glob("*.webm"), None)
+
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
 
-            # --- Beat 1: Memory OFF vs Memory ON Keep (R1) ---
-            ctx1 = browser.new_context(
-                viewport={"width": 1920, "height": 1080},
-                record_video_dir=str(RAW_DIR / "beat1"),
-                record_video_size={"width": 1920, "height": 1080},
-            )
-            page = ctx1.new_page()
-            page.goto(BASE_URL, wait_until="networkidle")
-            page.wait_for_timeout(1200)
-            page.get_by_role("button", name="Memory comparison:").click()
-            page.wait_for_timeout(600)
-            page.get_by_role("button", name="R1").click()
-            page.wait_for_selector(".verdict-tag", timeout=45000)
-            page.wait_for_timeout(1500)
-            first_knot = page.locator(".knot-btn").first
-            first_knot.click()
-            page.wait_for_timeout(2500)
-            v1_path = Path(page.video.path())
-            ctx1.close()
+            if not beat3_only:
+                # --- Beat 1: Memory OFF vs Memory ON Keep (R1) ---
+                ctx1 = browser.new_context(
+                    viewport={"width": 1920, "height": 1080},
+                    record_video_dir=str(RAW_DIR / "beat1"),
+                    record_video_size={"width": 1920, "height": 1080},
+                )
+                page = ctx1.new_page()
+                page.goto(BASE_URL, wait_until="networkidle")
+                page.wait_for_timeout(1200)
+                page.get_by_role("button", name="Memory comparison:").click()
+                page.wait_for_timeout(600)
+                page.get_by_role("button", name="R1").click()
+                page.wait_for_selector(".verdict-tag", timeout=60000)
+                page.wait_for_timeout(1500)
+                first_knot = page.locator(".knot-btn").first
+                first_knot.click()
+                page.wait_for_timeout(2500)
+                v1_path = Path(page.video.path())
+                ctx1.close()
 
-            # --- Beat 2: Friday dispatch frays -> Safe to remove -> Human approves (R2) ---
-            ctx2 = browser.new_context(
-                viewport={"width": 1920, "height": 1080},
-                record_video_dir=str(RAW_DIR / "beat2"),
-                record_video_size={"width": 1920, "height": 1080},
-            )
-            page = ctx2.new_page()
-            page.goto(BASE_URL, wait_until="networkidle")
-            page.wait_for_timeout(800)
-            page.get_by_role("button", name="R2").click()
-            page.wait_for_selector(".verdict-tag", timeout=45000)
-            page.wait_for_timeout(1800)
-            page.locator(".fray-callout").first.scroll_into_view_if_needed()
-            page.wait_for_timeout(1200)
-            page.get_by_placeholder("Your name (required)").fill("Meera Krishnan")
-            page.get_by_placeholder("One-line reason for this decision").fill(
-                "Confirmed Meridian Tower-B Friday desk open; removing skip filter."
-            )
-            page.get_by_role("button", name="Approve verdict").click()
-            page.wait_for_selector(".decision-row", timeout=20000)
-            page.wait_for_timeout(2000)
-            v2_path = Path(page.video.path())
-            ctx2.close()
+                # --- Beat 2: Friday dispatch frays -> Safe to remove -> Human approves (R2) ---
+                ctx2 = browser.new_context(
+                    viewport={"width": 1920, "height": 1080},
+                    record_video_dir=str(RAW_DIR / "beat2"),
+                    record_video_size={"width": 1920, "height": 1080},
+                )
+                page = ctx2.new_page()
+                page.goto(BASE_URL, wait_until="networkidle")
+                page.wait_for_timeout(800)
+                page.get_by_role("button", name="R2").click()
+                page.wait_for_selector(".verdict-tag", timeout=60000)
+                page.wait_for_timeout(1800)
+                page.locator(".fray-callout").first.scroll_into_view_if_needed()
+                page.wait_for_timeout(1200)
+                page.get_by_placeholder("Your name (required)").fill("Meera Krishnan")
+                page.get_by_placeholder("One-line reason for this decision").fill(
+                    "Confirmed Meridian Tower-B Friday desk open; removing skip filter."
+                )
+                page.get_by_role("button", name="Approve verdict").click()
+                page.wait_for_selector(".decision-row", timeout=20000)
+                page.wait_for_timeout(2000)
+                v2_path = Path(page.video.path())
+                ctx2.close()
 
             # --- Beat 3: Vendor approval Ask someone -> Teach live -> Re-ask (R3) ---
             ctx3 = browser.new_context(
@@ -167,7 +177,7 @@ def record_all() -> None:
             page.goto(BASE_URL, wait_until="networkidle")
             page.wait_for_timeout(800)
             page.get_by_role("button", name="R3").click()
-            page.wait_for_selector(".verdict-tag", timeout=45000)
+            page.wait_for_selector(".verdict-tag", timeout=60000)
             page.wait_for_timeout(1800)
             page.get_by_placeholder("Your name (e.g. Priya Nair)").fill("Priya Nair")
             page.get_by_placeholder("Source ID (optional, e.g. DEC-201)").fill("DEC-201")
@@ -175,9 +185,8 @@ def record_all() -> None:
                 "Annapurna Dairy invoices above ₹50,000 require second finance sign-off after the 2024 duplicate-billing audit."
             )
             page.get_by_role("button", name="Record reason & re-ask").click()
-            page.wait_for_timeout(4500)
-            page.wait_for_selector(".verdict-tag", timeout=45000)
-            page.wait_for_timeout(2500)
+            page.wait_for_selector(".verdict-keep", timeout=90000)
+            page.wait_for_timeout(3000)
             v3_path = Path(page.video.path())
             ctx3.close()
             browser.close()
@@ -187,6 +196,7 @@ def record_all() -> None:
             ("beat2_friday_fray_approve.mp4", v2_path),
             ("beat3_vendor_teach_rerun.mp4", v3_path),
         ]:
+            assert raw_p is not None and raw_p.exists(), f"Missing raw video for {name}"
             out_mp4 = CLIPS_DIR / name
             dur = _transcode_webm_to_mp4(raw_p, out_mp4)
             print(f"[Clip] {out_mp4.name}: {dur:.2f}s")
@@ -199,4 +209,4 @@ def record_all() -> None:
 
 
 if __name__ == "__main__":
-    record_all()
+    record_all(beat3_only="--beat3-only" in sys.argv)

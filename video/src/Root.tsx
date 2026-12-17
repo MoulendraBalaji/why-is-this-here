@@ -7,19 +7,20 @@ export const RemotionRoot: React.FC = () => {
     <Composition
       id="DemoVideo"
       component={DemoVideo}
-      durationInFrames={2700}
+      durationInFrames={2520}
       fps={30}
       width={1920}
       height={1080}
       defaultProps={{
         title: "Why Is This Here?",
         pitchLine: "It remembers why, and it notices when why has expired.",
-        clip1TrimBeforeFrames: 0,
-        clip1DurationFrames: 780,
-        clip2TrimBeforeFrames: 0,
-        clip2DurationFrames: 750,
-        clip3TrimBeforeFrames: 0,
-        clip3DurationFrames: 780,
+        introFrames: 210,
+        beat1aFrames: 120,
+        beat1bFrames: 300,
+        beat2Frames: 660,
+        beat3aFrames: 750,
+        beat3bFrames: 280,
+        outroFrames: 200,
       }}
     />
   );

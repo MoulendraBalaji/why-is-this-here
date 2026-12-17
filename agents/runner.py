@@ -24,8 +24,8 @@ async def run_workers() -> None:
     configure_logging(level=logging.INFO)
     historian, challenger = build_band_agents()
     await asyncio.gather(
-        historian.run_forever(),
-        challenger.run_forever(),
+        historian.run(install_signal_handlers=False),
+        challenger.run(install_signal_handlers=False),
     )
 
 
