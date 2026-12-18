@@ -30,6 +30,7 @@ video/node_modules/
 video/out/
 video/public/clips/
 .agents/
+skills-lock.json
 
 
 .vercel
