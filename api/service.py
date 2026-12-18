@@ -86,6 +86,77 @@ def _build_timeline_knots(
     return knots
 
 
+def _build_hindsight_payload(
+    bundle: RecallBundle,
+    verified: VerifiedVerdict,
+) -> dict[str, Any]:
+    reason_set = set(verified.reason_memory_ids)
+    expiry_set = set(verified.expiry_memory_ids)
+    contradiction_set = set(verified.contradiction_memory_ids)
+    claim_set = {c.memory_id for c in verified.valid_claims}
+    cited_ids = reason_set | expiry_set | contradiction_set | claim_set
+
+    ranked = sorted(
+        bundle.memories,
+        key=lambda m: (-float(m.score or 0.0), m.occurred_at or "9999", m.id),
+    )
+    results: list[dict[str, Any]] = []
+    for idx, mem in enumerate(ranked, start=1):
+        roles: list[str] = []
+        if mem.id in reason_set:
+            roles.append("reason")
+        if mem.id in expiry_set:
+            roles.append("expiry")
+        if mem.id in contradiction_set:
+            roles.append("contradiction")
+        if not roles and mem.id in claim_set:
+            roles.append("evidence")
+
+        results.append(
+            {
+                "rank": idx,
+                "memory_id": mem.id,
+                "document_id": mem.document_id,
+                "source_id": mem.source_id or mem.document_id or mem.id[:8],
+                "author": mem.author or "Unknown",
+                "context": mem.context or "record",
+                "occurred_at": mem.occurred_at,
+                "score": round(float(mem.score or 0.0), 4),
+                "fact": mem.text,
+                "source_text": mem.source_text,
+                "cited": mem.id in cited_ids,
+                "citation_roles": roles,
+                "tags": list(mem.tags or []),
+            }
+        )
+
+    detail = (
+        f"Recalled {len(bundle.memories)} records from bank '{bundle.bank_id}' "
+        f"(budget={bundle.budget}, include_chunks=True); cited {sum(1 for r in results if r['cited'])}."
+    )
+    if bundle.unavailable_reason:
+        detail = bundle.unavailable_reason
+
+    return {
+        "bank_id": bundle.bank_id,
+        "operation": "recall",
+        "budget": bundle.budget,
+        "query": bundle.query,
+        "latency_ms": bundle.latency_ms,
+        "recalled_count": len(bundle.memories),
+        "cited_count": sum(1 for r in results if r["cited"]),
+        "unavailable_reason": bundle.unavailable_reason,
+        "results": results,
+        "usage": [
+            {
+                "operation": "recall",
+                "target": f"bank:{bundle.bank_id}",
+                "detail": detail,
+            }
+        ],
+    }
+
+
 class CaseService:
     """Coordinates case evaluation, retries, human decisions, teaching, and no-memory comparison."""
 
@@ -205,12 +276,14 @@ class CaseService:
             bundle = RecallBundle.model_validate(room_res["historian_payload"]["bundle"])
             verified = VerifiedVerdict.model_validate(room_res["challenger_payload"]["verified"])
             knots = _build_timeline_knots(bundle, verified)
+            hindsight_trace = _build_hindsight_payload(bundle, verified)
 
             payload = {
                 "historian": room_res["historian_payload"].get("historian"),
                 "challenger": room_res["challenger_payload"].get("challenger"),
                 "verified": verified.model_dump(mode="json"),
                 "knots": knots,
+                "hindsight": hindsight_trace,
                 "transcript": room_res.get("transcript", []),
                 "suggestions": self.db.suggest_rules(question) if verified.verdict == Verdict.ASK_SOMEONE else [],
             }
@@ -413,6 +486,19 @@ class CaseService:
         )
         self.db.set_final_verdict(case_id, applied_verdict)
 
+        payload = dict(case.get("payload") or {})
+        hindsight_block = dict(payload.get("hindsight") or {})
+        usage_list = list(hindsight_block.get("usage") or [])
+        usage_list.append(
+            {
+                "operation": "retain",
+                "target": doc_id,
+                "detail": f"Human {action} ({applied_verdict}) by {actor} retained as decision note.",
+            }
+        )
+        hindsight_block["usage"] = usage_list
+        payload["hindsight"] = hindsight_block
+
         if case.get("room_id"):
             try:
                 self._get_coordinator().post_human_decision(
@@ -422,19 +508,18 @@ class CaseService:
                     reason=why,
                     verdict=applied_verdict,
                 )
-                transcript = self._get_coordinator().fetch_room_transcript(case["room_id"])
-                payload = dict(case.get("payload") or {})
-                payload["transcript"] = transcript
-                self.db.save_case_result(
-                    case_id=case_id,
-                    status=case["status"],
-                    verdict=machine_verdict,
-                    machine_verdict=machine_verdict,
-                    final_verdict=applied_verdict,
-                    payload=payload,
-                )
+                payload["transcript"] = self._get_coordinator().fetch_room_transcript(case["room_id"])
             except Exception as exc:
                 logger.warning("Could not post decision to Band room %s: %s", case["room_id"], exc)
+
+        self.db.save_case_result(
+            case_id=case_id,
+            status=case["status"],
+            verdict=machine_verdict,
+            machine_verdict=machine_verdict,
+            final_verdict=applied_verdict,
+            payload=payload,
+        )
 
         return self.db.get_case(case_id)  # type: ignore[return-value]
 
@@ -518,6 +603,17 @@ class CaseService:
             payload["taught_status"] = "saved_still_indexing"
             payload["taught_source_id"] = src
             payload["taught_document_id"] = doc_id
+            hindsight_block = dict(payload.get("hindsight") or {})
+            usage_list = list(hindsight_block.get("usage") or [])
+            usage_list.append(
+                {
+                    "operation": "retain+poll",
+                    "target": doc_id,
+                    "detail": f"Retained {src} by {actor}; recall indexing still pending.",
+                }
+            )
+            hindsight_block["usage"] = usage_list
+            payload["hindsight"] = hindsight_block
             self.db.save_case_result(
                 case_id=case_id,
                 status="indexing",
@@ -537,6 +633,18 @@ class CaseService:
         rerun_payload["taught_status"] = "indexed"
         rerun_payload["taught_source_id"] = src
         rerun_payload["taught_document_id"] = doc_id
+        hindsight_block = dict(rerun_payload.get("hindsight") or {})
+        usage_list = list(hindsight_block.get("usage") or [])
+        usage_list.insert(
+            0,
+            {
+                "operation": "retain+poll",
+                "target": doc_id,
+                "detail": f"Retained {src} by {actor} and confirmed indexed via recall polling before re-run.",
+            },
+        )
+        hindsight_block["usage"] = usage_list
+        rerun_payload["hindsight"] = hindsight_block
         self.db.save_case_result(
             case_id=rerun["id"],
             status=rerun["status"],

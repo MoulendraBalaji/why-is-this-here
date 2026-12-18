@@ -27,7 +27,8 @@ flowchart LR
 - **Bank:** `tiffinly-reasons` (seeded with 40 synthetic dated records over 18 months for **Tiffinly**, a fictional Hyderabad meal-subscription business).
 - **Retain (`retain` / `retain_batch`):** Stores incident reports, error logs, chat excerpts, decision notes, vendor emails, human approvals/overrides, and newly taught reasons using stable `document_id`s, ISO timestamps, tags, and metadata (`rule_id`, `source_id`, `author`).
 - **Recall (`recall` with `include_chunks=True`):** Retrieves relevant facts AND original source chunks so every knot on the vertical cord opens its verbatim source record.
-- **Teaching loop & superseding corrections:** When memory returns `Ask someone`, recording the missing reason retains a new decision note in Hindsight and immediately re-runs the question. Mistaken human decisions retain a superseding correction without erasing history.
+- **Result-wise trace & usage ledger (`payload.hindsight`):** Every case surfaces the exact records returned by Hindsight (rank, relevance `score`, `source_id`, `document_id`, `latency_ms`, and whether each record was cited or context-only) alongside every `recall` / `retain` operation triggered during inspection, live teaching, and sign-off.
+- **Teaching loop & superseding corrections:** When memory returns `Ask someone`, recording the missing reason retains a new decision note in Hindsight, polls recall until indexed, and immediately re-runs the question. Mistaken human decisions retain a superseding correction without erasing history.
 
 ### Code-Enforced Verdict Guardrails (`agents/verdict.py`)
 - **Keep:** A recorded reason exists (citing a recalled memory ID) and nothing shows it has ended. Age alone never expires a reason.

@@ -56,6 +56,7 @@ def test_duplicate_submit_and_decision_dedup(tmp_path: Path) -> None:
     )
 
     coordinator = MagicMock()
+    coordinator.fetch_room_transcript.return_value = []
     coordinator.run_case_in_room.return_value = {
         "room_id": "room-123",
         "room_url": "https://app.band.ai/chats/room-123",
@@ -245,6 +246,7 @@ def test_teaching_path_returns_saved_still_indexing_on_timeout(tmp_path: Path, m
     empty_bundle = RecallBundle(query="Annapurna Dairy", memories=[])
     ask_verdict = VerifiedVerdict(verdict=Verdict.ASK_SOMEONE, what_was_found="Nothing recorded.")
     coordinator = MagicMock()
+    coordinator.fetch_room_transcript.return_value = []
     coordinator.run_case_in_room.return_value = {
         "room_id": "room-teach-timeout",
         "room_url": "https://app.band.ai/chats/room-teach-timeout",
@@ -325,6 +327,7 @@ def test_decision_validation_and_machine_vs_final_verdict(tmp_path: Path) -> Non
         what_was_found="30s delay prevents double charges.",
     )
     coordinator = MagicMock()
+    coordinator.fetch_room_transcript.return_value = []
     coordinator.run_case_in_room.return_value = {
         "room_id": "room-b5",
         "room_url": "https://app.band.ai/chats/room-b5",
@@ -558,3 +561,81 @@ def test_missing_hindsight_key_returns_ask_someone_not_500(tmp_path: Path, monke
         + (body.get("payload", {}).get("verified", {}).get("what_was_found") or "")
     ).lower()
     assert "memory unavailable" in text_blob or "not configured" in text_blob
+
+
+def test_hindsight_trace_exposed_in_payload_and_usage(tmp_path: Path) -> None:
+    m1 = MemoryRecord(
+        id="mem-dec-019",
+        text="Mandatory 30s payment retry delay enabled after double-charge incident.",
+        source_text="SYNTHETIC | DEC-019: 30s retry delay enabled.",
+        context="decision note",
+        occurred_at="2025-02-15T16:30:00Z",
+        source_id="DEC-019",
+        document_id="tiffinly-dec-019",
+        author="Priya Nair",
+        score=0.99,
+    )
+    m2 = MemoryRecord(
+        id="mem-noise-99",
+        text="Unrelated kitchen freezer calibration note.",
+        source_text="SYNTHETIC | OPS-099: Freezer temp check.",
+        context="ops note",
+        occurred_at="2025-03-01T09:00:00Z",
+        source_id="OPS-099",
+        document_id="tiffinly-ops-099",
+        author="Ops",
+        score=0.41,
+    )
+    bundle = RecallBundle(
+        query="Can I remove the 30s payment retry delay?",
+        memories=[m2, m1],
+        bank_id="tiffinly-reasons",
+        budget="mid",
+        latency_ms=42,
+    )
+    verified = VerifiedVerdict(
+        verdict=Verdict.KEEP,
+        reason_memory_ids=["mem-dec-019"],
+        what_was_found="30s payment retry delay prevents double charges.",
+    )
+    coordinator = MagicMock()
+    coordinator.fetch_room_transcript.return_value = []
+    coordinator.run_case_in_room.return_value = {
+        "room_id": "room-hs-1",
+        "room_url": "https://app.band.ai/chats/room-hs-1",
+        "historian_payload": {"bundle": bundle.model_dump(mode="json"), "historian": None},
+        "challenger_payload": {"challenger": None, "verified": verified.model_dump(mode="json")},
+        "transcript": [],
+    }
+    memory_store = MagicMock()
+    memory_store.retain_record.return_value = {"success": True, "document_id": "dec-doc-1"}
+    client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
+
+    res = client.post("/api/cases", json={"question": "Can I remove the 30s payment retry delay?"})
+    assert res.status_code == 200
+    body = res.json()
+    deadline = time.monotonic() + 3.0
+    while body["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        body = client.get(f"/api/cases/{body['id']}").json()
+
+    hs = body["payload"]["hindsight"]
+    assert hs["bank_id"] == "tiffinly-reasons"
+    assert hs["latency_ms"] == 42
+    assert hs["recalled_count"] == 2
+    assert hs["cited_count"] == 1
+    assert hs["results"][0]["rank"] == 1
+    assert hs["results"][0]["source_id"] == "DEC-019"
+    assert hs["results"][0]["cited"] is True
+    assert hs["results"][0]["citation_roles"] == ["reason"]
+    assert hs["results"][1]["source_id"] == "OPS-099"
+    assert hs["results"][1]["cited"] is False
+    assert hs["usage"][0]["operation"] == "recall"
+
+    dec_res = client.post(
+        f"/api/cases/{body['id']}/decide",
+        json={"actor_name": "Priya Nair", "action": "approve", "reason": "Still needed"},
+    )
+    assert dec_res.status_code == 200
+    dec_usage = dec_res.json()["payload"]["hindsight"]["usage"]
+    assert any(u["operation"] == "retain" for u in dec_usage)

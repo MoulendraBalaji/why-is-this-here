@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 from hindsight_client import Hindsight
@@ -164,6 +165,7 @@ class HindsightMemoryStore:
         limit: int = 12,
     ) -> RecallBundle:
         client = self._client()
+        t0 = time.monotonic()
         try:
             res = client.recall(
                 bank_id=self.bank_id,
@@ -208,7 +210,13 @@ class HindsightMemoryStore:
                     break
 
             memories.sort(key=lambda m: (m.occurred_at or "9999", m.id))
-            return RecallBundle(query=query, memories=memories)
+            return RecallBundle(
+                query=query,
+                memories=memories,
+                bank_id=self.bank_id,
+                budget=budget,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+            )
         except Exception as exc:
             if _is_quota_error(exc):
                 raise HindsightQuotaError("Memory unavailable: Hindsight credits exhausted (402)") from exc

@@ -176,6 +176,7 @@ export default function App() {
   const [teachError, setTeachError] = useState('');
   const [decisionError, setDecisionError] = useState('');
   const [toasts, setToasts] = useState([]);
+  const [showAllHindsight, setShowAllHindsight] = useState(false);
 
   const inFlightRef = useRef(false);
   const storyHeadingRef = useRef(null);
@@ -273,6 +274,7 @@ export default function App() {
     setLoading(true);
     setErrorMsg('');
     setExpandedKnotId(null);
+    setShowAllHindsight(false);
     setCorrectingId(null);
     setOverrideOpen(false);
     setDecisionSavedNote('');
@@ -427,6 +429,10 @@ export default function App() {
   const previousVerdict = activeCase?.payload?.previous_verdict || null;
   const taughtStatus = activeCase?.payload?.taught_status || null;
   const taughtSourceId = activeCase?.payload?.taught_source_id || null;
+  const hindsightTrace = activeCase?.payload?.hindsight || null;
+  const hindsightResults = hindsightTrace?.results || [];
+  const hindsightUsage = hindsightTrace?.usage || [];
+  const visibleHindsightResults = showAllHindsight ? hindsightResults : hindsightResults.slice(0, 4);
   const frayIndex = knots.findIndex((k) => k.is_fray_point);
 
   const bandMode = health?.band?.mode || health?.band_dispatch_mode || 'unknown';
@@ -637,6 +643,44 @@ export default function App() {
                 ))}
               </div>
             )}
+          </section>
+
+          <section className="hindsight-usage-panel" aria-label="How Hindsight memory is used">
+            <div className="rail-header">
+              <p className="rail-label">How Hindsight powers every check</p>
+              <span className="rail-hint">
+                Bank: <code>{health?.hindsight?.bank_id || 'tiffinly-reasons'}</code>
+              </span>
+            </div>
+            <ol className="usage-ledger">
+              <li>
+                <span className="usage-op-chip">recall</span>
+                <div>
+                  <strong>Evidence &amp; chunk retrieval</strong>
+                  <p>
+                    Historian calls <code>client.recall(..., include_chunks=True)</code> to fetch dated incidents, emails, and decision notes with relevance scores before reasoning.
+                  </p>
+                </div>
+              </li>
+              <li>
+                <span className="usage-op-chip">retain + poll</span>
+                <div>
+                  <strong>Live teaching on missing reasons</strong>
+                  <p>
+                    When memory returns <em>Ask someone</em>, recording a reason retains a <code>decision note</code> and polls recall until Hindsight indexes it before re-asking.
+                  </p>
+                </div>
+              </li>
+              <li>
+                <span className="usage-op-chip">retain</span>
+                <div>
+                  <strong>Human sign-off &amp; superseding audit</strong>
+                  <p>
+                    Every <em>Approve</em>, <em>Override</em>, or <em>Correct</em> writes a dated decision back to Hindsight so future questions inherit the latest ruling.
+                  </p>
+                </div>
+              </li>
+            </ol>
           </section>
         </main>
       ) : (
@@ -922,6 +966,112 @@ export default function App() {
                   </ul>
                 )}
               </div>
+
+              {/* Result-wise Hindsight recall results & usage */}
+              <section className="detail-block hindsight-trace-block" aria-label="Hindsight recall results and usage">
+                <div className="band-header">
+                  <h3>Hindsight results &amp; usage</h3>
+                  <div className="hindsight-metrics">
+                    <span className="hindsight-metric-chip">
+                      Bank {hindsightTrace?.bank_id || health?.hindsight?.bank_id || 'tiffinly-reasons'}
+                    </span>
+                    <span className="hindsight-metric-chip">
+                      Recalled {hindsightTrace?.recalled_count ?? knots.length}
+                    </span>
+                    <span className="hindsight-metric-chip">
+                      Cited {hindsightTrace?.cited_count ?? 0}
+                    </span>
+                    {hindsightTrace?.latency_ms != null && (
+                      <span className="hindsight-metric-chip">{hindsightTrace.latency_ms} ms</span>
+                    )}
+                  </div>
+                </div>
+
+                {hindsightUsage.length > 0 && (
+                  <ol className="hindsight-usage-list" aria-label="Hindsight operations on this case">
+                    {hindsightUsage.map((u, idx) => (
+                      <li key={`${u.operation}-${u.target}-${idx}`}>
+                        <span className="usage-op-chip">{u.operation}</span>
+                        <span className="usage-detail">{u.detail}</span>
+                        <span className="usage-target">{u.target}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+
+                {hindsightResults.length === 0 ? (
+                  <p className="muted-note">
+                    {hindsightTrace?.unavailable_reason
+                      ? `Hindsight recall did not complete: ${hindsightTrace.unavailable_reason}`
+                      : 'Hindsight returned 0 matching records for this query.'}
+                  </p>
+                ) : (
+                  <>
+                    <ol className="hindsight-result-list" aria-label="Records returned by Hindsight">
+                      {visibleHindsightResults.map((item) => {
+                        const roleTag = item.citation_roles?.length
+                          ? item.citation_roles.map((r) => ROLE_LABELS[r] || r).join(', ')
+                          : item.cited
+                            ? 'Cited'
+                            : 'Context only';
+                        return (
+                          <li
+                            key={item.memory_id}
+                            className={`hindsight-result-row ${item.cited ? 'is-cited' : ''}`}
+                          >
+                            <div className="hindsight-result-top">
+                              <div className="hindsight-result-meta">
+                                <span className="hindsight-rank">#{item.rank}</span>
+                                <span className="hindsight-score">
+                                  score {Number(item.score || 0).toFixed(2)}
+                                </span>
+                                <span className="knot-source">{item.source_id}</span>
+                                <span className="knot-date">{formatDate(item.occurred_at)}</span>
+                              </div>
+                              <span className={`hindsight-cite-chip ${item.cited ? 'is-cited' : ''}`}>
+                                {item.cited ? `Cited · ${roleTag}` : 'Context only'}
+                              </span>
+                            </div>
+                            <p className="hindsight-fact">{item.fact}</p>
+                            <div className="source-details-row">
+                              <span className="source-footnote">
+                                {item.context || 'record'} · By {item.author || 'Unknown'}
+                                {item.document_id ? ` · Doc ${item.document_id}` : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-copy-id"
+                                onClick={() => copyId(item.memory_id)}
+                                title={`Copy memory ID ${item.memory_id}`}
+                              >
+                                <CopyIcon size={12} />
+                                <span>
+                                  {copiedId === item.memory_id
+                                    ? 'Copied'
+                                    : `ID ${item.memory_id.slice(0, 10)}`}
+                                </span>
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                    {hindsightResults.length > 4 && (
+                      <div style={{ marginTop: 'var(--space-3)' }}>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => setShowAllHindsight((prev) => !prev)}
+                        >
+                          {showAllHindsight
+                            ? 'Show top 4 Hindsight results'
+                            : `Show all ${hindsightResults.length} Hindsight results`}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
             </section>
 
             <aside className="verdict-column" aria-label="Inspection verdict and sign-off">

@@ -25,8 +25,65 @@ const NO_MEMORY_ANSWERS = {
     'Dual approvals for a vendor usually guard against high-value invoice errors or fraud. Without knowing the threshold or audit history, confirm with finance before removing.',
 };
 
+function attachHindsightTrace(caseObj, extraUsage = []) {
+  const payload = caseObj?.payload || {};
+  const knots = payload.knots || [];
+  const verified = payload.verified || {};
+  const reasonSet = new Set(verified.reason_memory_ids || []);
+  const expirySet = new Set(verified.expiry_memory_ids || []);
+  const contradictionSet = new Set(verified.contradiction_memory_ids || []);
+
+  const ranked = [...knots].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const results = ranked.map((k, idx) => {
+    const roles = [];
+    if (reasonSet.has(k.memory_id)) roles.push('reason');
+    if (expirySet.has(k.memory_id)) roles.push('expiry');
+    if (contradictionSet.has(k.memory_id)) roles.push('contradiction');
+    return {
+      rank: idx + 1,
+      memory_id: k.memory_id,
+      document_id: `tiffinly-${(k.source_id || 'rec').toLowerCase()}`,
+      source_id: k.source_id,
+      author: k.author,
+      context: k.context || 'record',
+      occurred_at: k.occurred_at,
+      score: k.score ?? 0.9,
+      fact: k.summary,
+      source_text: k.source_text,
+      cited: roles.length > 0,
+      citation_roles: roles,
+      tags: [],
+    };
+  });
+
+  const citedCount = results.filter((r) => r.cited).length;
+  caseObj.payload = {
+    ...payload,
+    hindsight: {
+      bank_id: 'tiffinly-reasons',
+      operation: 'recall',
+      budget: 'mid',
+      query: caseObj.question,
+      latency_ms: 42,
+      recalled_count: results.length,
+      cited_count: citedCount,
+      unavailable_reason: null,
+      results,
+      usage: [
+        ...extraUsage,
+        {
+          operation: 'recall',
+          target: 'bank:tiffinly-reasons',
+          detail: `Recalled ${results.length} records from bank 'tiffinly-reasons' (budget=mid, include_chunks=True); cited ${citedCount}.`,
+        },
+      ],
+    },
+  };
+  return caseObj;
+}
+
 function makeKeepCase(id = 'case_fix_keep_01') {
-  return {
+  return attachHindsightTrace({
     id,
     question: FIXTURE_RULES[0].question,
     status: 'completed',
@@ -116,11 +173,11 @@ function makeKeepCase(id = 'case_fix_keep_01') {
       ],
       suggestions: [],
     },
-  };
+  });
 }
 
 function makeRemoveCase(id = 'case_fix_remove_02') {
-  return {
+  return attachHindsightTrace({
     id,
     question: FIXTURE_RULES[1].question,
     status: 'completed',
@@ -223,11 +280,11 @@ function makeRemoveCase(id = 'case_fix_remove_02') {
       ],
       suggestions: [],
     },
-  };
+  });
 }
 
 function makeAskCase(id = 'case_fix_ask_03') {
-  return {
+  return attachHindsightTrace({
     id,
     question: FIXTURE_RULES[2].question,
     status: 'completed',
@@ -266,7 +323,7 @@ function makeAskCase(id = 'case_fix_ask_03') {
       ],
       suggestions: FIXTURE_RULES,
     },
-  };
+  });
 }
 
 function makeStalledCase(id = 'case_fix_stalled_04') {
@@ -419,66 +476,91 @@ export function createFixtureClient() {
       };
       current.decisions = [...(current.decisions || []), dec];
       current.final_verdict = applied;
+      if (current.payload?.hindsight) {
+        current.payload = {
+          ...current.payload,
+          hindsight: {
+            ...current.payload.hindsight,
+            usage: [
+              ...(current.payload.hindsight.usage || []),
+              {
+                operation: 'retain',
+                target: dec.retained_document_id,
+                detail: `Human ${body.action} (${applied}) by ${body.actor_name} retained as decision note.`,
+              },
+            ],
+          },
+        };
+      }
       return structuredClone(current);
     },
     async teachCase(caseId, body) {
       const prev = store.get(caseId);
       const src = body.source_id || 'DEC-201';
-      const taught = {
-        id: `case_fix_taught_${Date.now()}`,
-        question: prev?.question || FIXTURE_RULES[2].question,
-        status: 'completed',
-        stage: 'done',
-        stalled_step: null,
-        error_message: null,
-        room_id: 'room-fix-taught',
-        room_url: 'https://app.band.ai/chats/room-fix-taught',
-        verdict: 'Keep',
-        machine_verdict: 'Keep',
-        final_verdict: null,
-        no_memory_answer: prev?.no_memory_answer || null,
-        decisions: [],
-        payload: {
-          previous_verdict: prev?.verdict || 'Ask someone',
-          taught_status: 'indexed',
-          taught_source_id: src,
-          taught_document_id: `taught-${caseId}`,
-          verified: {
-            verdict: 'Keep',
-            verdict_withheld_reason: null,
-            reason_memory_ids: ['mem-taught-1'],
-            expiry_memory_ids: [],
-            contradiction_memory_ids: [],
-            rejected_invented_ids: [],
-            what_was_found: `Recorded reason (${src}) shows dual finance sign-off is still required: ${body.reason_text}`,
-            what_is_missing: [],
-            who_to_ask: [body.actor_name],
-            fray_at_memory_id: null,
-            guardrail_notes: [],
-          },
-          knots: [
-            {
-              memory_id: 'mem-taught-1',
-              occurred_at: new Date().toISOString(),
-              context: 'decision note',
-              source_id: src,
-              author: body.actor_name,
-              summary: body.reason_text,
-              source_text: `TAUGHT REASON | ${src} by ${body.actor_name}: ${body.reason_text}`,
-              role: 'reason',
-              is_fray_point: false,
-              is_newly_taught: true,
-              score: 1.0,
+      const taught = attachHindsightTrace(
+        {
+          id: `case_fix_taught_${Date.now()}`,
+          question: prev?.question || FIXTURE_RULES[2].question,
+          status: 'completed',
+          stage: 'done',
+          stalled_step: null,
+          error_message: null,
+          room_id: 'room-fix-taught',
+          room_url: 'https://app.band.ai/chats/room-fix-taught',
+          verdict: 'Keep',
+          machine_verdict: 'Keep',
+          final_verdict: null,
+          no_memory_answer: prev?.no_memory_answer || null,
+          decisions: [],
+          payload: {
+            previous_verdict: prev?.verdict || 'Ask someone',
+            taught_status: 'indexed',
+            taught_source_id: src,
+            taught_document_id: `taught-${caseId}`,
+            verified: {
+              verdict: 'Keep',
+              verdict_withheld_reason: null,
+              reason_memory_ids: ['mem-taught-1'],
+              expiry_memory_ids: [],
+              contradiction_memory_ids: [],
+              rejected_invented_ids: [],
+              what_was_found: `Recorded reason (${src}) shows dual finance sign-off is still required: ${body.reason_text}`,
+              what_is_missing: [],
+              who_to_ask: [body.actor_name],
+              fray_at_memory_id: null,
+              guardrail_notes: [],
             },
-          ],
-          transcript: [
-            { speaker: 'Intake', content: `Re-asked "${prev?.question || FIXTURE_RULES[2].question}"` },
-            { speaker: 'Historian', content: `Recalled newly taught ${src} by ${body.actor_name}.` },
-            { speaker: 'Challenger', content: 'Verdict: Keep. Recorded reason is active and unchallenged.' },
-          ],
-          suggestions: [],
+            knots: [
+              {
+                memory_id: 'mem-taught-1',
+                occurred_at: new Date().toISOString(),
+                context: 'decision note',
+                source_id: src,
+                author: body.actor_name,
+                summary: body.reason_text,
+                source_text: `TAUGHT REASON | ${src} by ${body.actor_name}: ${body.reason_text}`,
+                role: 'reason',
+                is_fray_point: false,
+                is_newly_taught: true,
+                score: 1.0,
+              },
+            ],
+            transcript: [
+              { speaker: 'Intake', content: `Re-asked "${prev?.question || FIXTURE_RULES[2].question}"` },
+              { speaker: 'Historian', content: `Recalled newly taught ${src} by ${body.actor_name}.` },
+              { speaker: 'Challenger', content: 'Verdict: Keep. Recorded reason is active and unchallenged.' },
+            ],
+            suggestions: [],
+          },
         },
-      };
+        [
+          {
+            operation: 'retain+poll',
+            target: `taught-${caseId}`,
+            detail: `Retained ${src} by ${body.actor_name} and confirmed indexed via recall polling before re-run.`,
+          },
+        ]
+      );
       store.set(taught.id, taught);
       return structuredClone(taught);
     },

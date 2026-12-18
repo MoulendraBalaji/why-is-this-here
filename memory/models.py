@@ -46,6 +46,9 @@ class RecallBundle(BaseModel):
     query: str
     memories: list[MemoryRecord] = Field(default_factory=list)
     unavailable_reason: str | None = None
+    bank_id: str = "tiffinly-reasons"
+    budget: str = "mid"
+    latency_ms: int | None = None
 
 
 class ClaimCitation(BaseModel):
