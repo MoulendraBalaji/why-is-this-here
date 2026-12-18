@@ -18,6 +18,7 @@ def _make_test_client(tmp_path: Path, coordinator: MagicMock, memory_store: Magi
     db = AppDatabase(db_path=tmp_path / "test.db")
     svc = CaseService(db=db, memory_store=memory_store, llm=llm, coordinator=coordinator)
     api_main._service = svc
+    api_main._rate_limiter = api_main.ClientRateLimiter(max_requests=20, window_seconds=60.0)
     return TestClient(api_main.app)
 
 
@@ -380,3 +381,65 @@ def test_decision_validation_and_machine_vs_final_verdict(tmp_path: Path) -> Non
         },
     )
     assert bad_super.status_code == 400
+
+
+def test_internal_error_is_sanitised_and_redacted(tmp_path: Path) -> None:
+    from api.service import redact_secrets
+
+    assert "hsk_" not in redact_secrets("failed with hsk_secret_token_12345678")
+    assert "gsk_" not in redact_secrets("auth gsk_abc1234567890xyz")
+    assert "band_a_" not in redact_secrets("bad band_a_987654321_secret")
+
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.side_effect = RuntimeError("db crash with gsk_leaked_key_999999")
+    client = _make_test_client(tmp_path, coordinator, MagicMock(), MagicMock())
+    resp = client.post("/api/cases", json={"question": "Can I remove 30s delay?"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error"
+    assert body["verdict"] == "Ask someone"
+    assert "gsk_leaked_key" not in body["error_message"]
+    assert body["id"] in body["error_message"]
+
+
+def test_health_never_returns_500_when_keys_missing(monkeypatch) -> None:
+    api_main._service = None
+    monkeypatch.delenv("HINDSIGHT_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("BAND_INTAKE_API_KEY", raising=False)
+    monkeypatch.delenv("BAND_HISTORIAN_API_KEY", raising=False)
+    monkeypatch.delenv("BAND_CHALLENGER_API_KEY", raising=False)
+
+    client = TestClient(api_main.app)
+    res = client.get("/api/health")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is False
+    assert data["hindsight"]["status"] == "unconfigured"
+    assert data["model"]["status"] == "unconfigured"
+    assert data["band"]["status"] == "unconfigured"
+    assert "latency_ms" in data["hindsight"]
+
+
+def test_rate_limiter_active_guard_and_cors_config(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://demo.example.com, http://localhost:5173")
+    assert api_main.parse_cors_origins() == ["https://demo.example.com", "http://localhost:5173"]
+
+    limiter = api_main.ClientRateLimiter(max_requests=2, window_seconds=60.0)
+    limiter.acquire("client-1")
+    # Concurrent active check refused
+    try:
+        limiter.acquire("client-1")
+        assert False, "Expected 429 active guard"
+    except api_main.HTTPException as exc:
+        assert exc.status_code == 429
+    limiter.release("client-1")
+
+    limiter.acquire("client-1")
+    limiter.release("client-1")
+    # Third request within window refused
+    try:
+        limiter.acquire("client-1")
+        assert False, "Expected 429 rate limit"
+    except api_main.HTTPException as exc:
+        assert exc.status_code == 429

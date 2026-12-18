@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -16,6 +17,24 @@ from memory.hindsight_store import HindsightMemoryStore, HindsightServiceError
 from memory.models import RecallBundle, RetainRecordInput, Verdict, VerifiedVerdict
 
 logger = logging.getLogger("why_is_this_here.case")
+
+_SECRET_PATTERNS = [
+    re.compile(r"hsk_[A-Za-z0-9_-]{8,}"),
+    re.compile(r"gsk_[A-Za-z0-9_-]{8,}"),
+    re.compile(r"band_a_[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._-]+", re.IGNORECASE),
+    re.compile(r"((?:api_key|apikey|token|secret)\s*[=:]\s*)\S+", re.IGNORECASE),
+]
+
+
+def redact_secrets(text: str) -> str:
+    redacted = text or ""
+    for pat in _SECRET_PATTERNS:
+        if pat.groups:
+            redacted = pat.sub(r"\1[REDACTED]", redacted)
+        else:
+            redacted = pat.sub("[REDACTED]", redacted)
+    return redacted
 
 
 def _utc_now() -> str:
@@ -186,6 +205,7 @@ class CaseService:
                 int((time.monotonic() - t0) * 1000),
             )
         except BandStallError as exc:
+            safe_msg = redact_secrets(str(exc))
             self.db.save_case_result(
                 case_id=case_id,
                 status="stalled",
@@ -193,11 +213,11 @@ class CaseService:
                 room_url=f"https://app.band.ai/chats/{exc.room_id}",
                 verdict=Verdict.ASK_SOMEONE.value,
                 stalled_step=exc.stalled_step,
-                error_message=str(exc),
+                error_message=safe_msg,
                 payload={
                     "verified": VerifiedVerdict(
                         verdict=Verdict.ASK_SOMEONE,
-                        what_was_found=str(exc),
+                        what_was_found=safe_msg,
                         what_is_missing=[f"{exc.stalled_step} response inside Band room"],
                         who_to_ask=["Operator running Band agents"],
                         guardrail_notes=[f"Band handoff stalled at {exc.stalled_step}."],
@@ -207,16 +227,17 @@ class CaseService:
                 },
             )
         except BandConfigurationError as exc:
+            safe_msg = redact_secrets(str(exc))
             self.db.save_case_result(
                 case_id=case_id,
                 status="error",
                 verdict=Verdict.ASK_SOMEONE.value,
                 stalled_step="BandConfig",
-                error_message=str(exc),
+                error_message=safe_msg,
                 payload={
                     "verified": VerifiedVerdict(
                         verdict=Verdict.ASK_SOMEONE,
-                        what_was_found=str(exc),
+                        what_was_found=safe_msg,
                         what_is_missing=["Three Band agent credentials (Intake, Historian, Challenger)"],
                         who_to_ask=["Team lead / app.band.ai/agents setup"],
                     ).model_dump(mode="json"),
@@ -225,16 +246,20 @@ class CaseService:
                 },
             )
         except Exception as exc:
-            logger.exception("Unhandled error in case %s", case_id)
+            logger.exception("Unhandled error in case %s: %s", case_id, redact_secrets(str(exc)))
+            generic_msg = (
+                f"Internal evaluation error on case {case_id}. "
+                "Please retry or check server logs for details."
+            )
             self.db.save_case_result(
                 case_id=case_id,
                 status="error",
                 verdict=Verdict.ASK_SOMEONE.value,
-                error_message=str(exc),
+                error_message=generic_msg,
                 payload={
                     "verified": VerifiedVerdict(
                         verdict=Verdict.ASK_SOMEONE,
-                        what_was_found=f"Service error: {exc}",
+                        what_was_found=generic_msg,
                         what_is_missing=["Completed evaluation"],
                         who_to_ask=["Engineering on-call"],
                     ).model_dump(mode="json"),
