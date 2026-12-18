@@ -261,3 +261,35 @@ def test_teaching_path_returns_saved_still_indexing_on_timeout(tmp_path: Path, m
     assert "still indexing" in body["error_message"].lower()
     # Must NOT re-run evaluation if Hindsight has not indexed the new fact yet
     assert coordinator.run_case_in_room.call_count == 1
+
+
+def test_stale_running_case_expires_to_error_on_poll_and_dedup(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    db = AppDatabase(db_path=tmp_path / "stale.db", stale_running_seconds=120)
+    svc = CaseService(db=db, memory_store=MagicMock(), llm=MagicMock(), coordinator=MagicMock())
+    api_main._service = svc
+    client = TestClient(api_main.app)
+
+    assert db.reserve_case(case_id="case_stuck", client_request_id="req-stuck", question="Can I remove X?")
+    old_ts = (datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat()
+    with db._connect() as conn:
+        conn.execute("UPDATE cases SET updated_at = ?, created_at = ? WHERE id = ?", (old_ts, old_ts, "case_stuck"))
+
+    polled = client.get("/api/cases/case_stuck")
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "error"
+    assert polled.json()["verdict"] == "Ask someone"
+    assert "timed out" in polled.json()["error_message"].lower()
+
+    # Duplicate submit on expired request_id returns the expired error state rather than stuck running
+    dup = client.post("/api/cases", json={"question": "Can I remove X?", "client_request_id": "req-stuck"})
+    assert dup.status_code == 200
+    assert dup.json()["id"] == "case_stuck"
+    assert dup.json()["status"] == "error"
+
+    # Fresh running case (< 120s) stays running when polled
+    assert db.reserve_case(case_id="case_fresh", client_request_id="req-fresh", question="Fresh check?")
+    fresh = client.get("/api/cases/case_fresh")
+    assert fresh.status_code == 200
+    assert fresh.json()["status"] == "running"

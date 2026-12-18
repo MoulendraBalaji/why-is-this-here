@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -27,9 +27,13 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+STALE_RUNNING_SECONDS = 120
+
+
 class AppDatabase:
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, stale_running_seconds: int = STALE_RUNNING_SECONDS) -> None:
         self.db_path = db_path or default_db_path()
+        self.stale_running_seconds = stale_running_seconds
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -103,18 +107,66 @@ class AppDatabase:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [item[1] for item in scored[:limit]]
 
+    def _expire_if_stale(self, conn: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row:
+        if row["status"] != "running":
+            return row
+        ts_raw = row["updated_at"] or row["created_at"]
+        try:
+            updated = datetime.fromisoformat(ts_raw)
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return row
+        now_dt = datetime.now(timezone.utc)
+        if now_dt - updated <= timedelta(seconds=self.stale_running_seconds):
+            return row
+
+        existing_payload = json.loads(row["payload_json"] or "{}")
+        if not existing_payload.get("verified"):
+            existing_payload["verified"] = {
+                "verdict": "Ask someone",
+                "what_was_found": "Case evaluation timed out before finishing.",
+                "what_is_missing": ["Completed Historian and Challenger evaluation"],
+                "who_to_ask": ["Rule owner / engineering on-call"],
+                "guardrail_notes": ["Stale running case expired after 120s."],
+            }
+        existing_payload.setdefault("knots", [])
+        existing_payload.setdefault("transcript", [])
+        now_iso = now_dt.isoformat()
+        conn.execute(
+            """
+            UPDATE cases
+            SET status = 'error',
+                stalled_step = COALESCE(stalled_step, 'Timeout'),
+                error_message = COALESCE(error_message, 'Case timed out after 120 seconds. Please retry.'),
+                verdict = COALESCE(verdict, 'Ask someone'),
+                payload_json = ?,
+                updated_at = ?
+            WHERE id = ? AND status = 'running'
+            """,
+            (json.dumps(existing_payload, ensure_ascii=False), now_iso, row["id"]),
+        )
+        refreshed = conn.execute("SELECT * FROM cases WHERE id = ?", (row["id"],)).fetchone()
+        return refreshed or row
+
     def get_case_by_request_id(self, client_request_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM cases WHERE client_request_id = ?",
                 (client_request_id,),
             ).fetchone()
-            return self._hydrate_case(conn, row) if row else None
+            if not row:
+                return None
+            row = self._expire_if_stale(conn, row)
+            return self._hydrate_case(conn, row)
 
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
-            return self._hydrate_case(conn, row) if row else None
+            if not row:
+                return None
+            row = self._expire_if_stale(conn, row)
+            return self._hydrate_case(conn, row)
 
     def reserve_case(self, *, case_id: str, client_request_id: str | None, question: str) -> bool:
         """Atomically reserve a client_request_id so duplicate submits map to the same case."""
