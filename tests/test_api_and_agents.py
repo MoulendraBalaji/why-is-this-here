@@ -293,3 +293,90 @@ def test_stale_running_case_expires_to_error_on_poll_and_dedup(tmp_path: Path) -
     fresh = client.get("/api/cases/case_fresh")
     assert fresh.status_code == 200
     assert fresh.json()["status"] == "running"
+
+
+def test_decision_validation_and_machine_vs_final_verdict(tmp_path: Path) -> None:
+    mem = MemoryRecord(
+        id="mem-dec-019",
+        text="30s retry delay prevents double charges.",
+        source_text="INC-204",
+        context="decision note",
+        occurred_at="2025-02-15T16:30:00Z",
+        source_id="DEC-019",
+        author="Priya Nair",
+        score=0.98,
+    )
+    bundle = RecallBundle(query="30s delay", memories=[mem])
+    verified = VerifiedVerdict(
+        verdict=Verdict.KEEP,
+        reason_memory_ids=["mem-dec-019"],
+        what_was_found="30s delay prevents double charges.",
+    )
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.return_value = {
+        "room_id": "room-b5",
+        "room_url": "https://app.band.ai/chats/room-b5",
+        "historian_payload": {"bundle": bundle.model_dump(mode="json"), "historian": None},
+        "challenger_payload": {"challenger": None, "verified": verified.model_dump(mode="json")},
+        "transcript": [],
+    }
+    coordinator.fetch_room_transcript.return_value = []
+    memory_store = MagicMock()
+    client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
+
+    # 1. Reject decisions on non-completed cases
+    client._transport  # ensure client initialized
+    svc = api_main.get_service()
+    assert svc.db.reserve_case(case_id="case_not_done", client_request_id="req-nd", question="Pending?")
+    bad_non_completed = client.post(
+        "/api/cases/case_not_done/decide",
+        json={"actor_name": "Priya", "action": "approve", "reason": "Try early"},
+    )
+    assert bad_non_completed.status_code == 400
+
+    # 2. Completed case: override does NOT overwrite machine_verdict; subsequent approve uses machine_verdict
+    created = client.post("/api/cases", json={"question": "Can I remove 30s delay?"}).json()
+    cid = created["id"]
+    assert created["machine_verdict"] == "Keep"
+
+    # override without override_verdict -> 400
+    missing_override = client.post(
+        f"/api/cases/{cid}/decide",
+        json={"actor_name": "Karthik", "action": "override", "reason": "Want to remove"},
+    )
+    assert missing_override.status_code == 400
+
+    # valid override -> final_verdict="Safe to remove", machine_verdict stays "Keep"
+    overridden = client.post(
+        f"/api/cases/{cid}/decide",
+        json={
+            "actor_name": "Karthik",
+            "action": "override",
+            "override_verdict": "Safe to remove",
+            "reason": "Testing override",
+        },
+    ).json()
+    assert overridden["machine_verdict"] == "Keep"
+    assert overridden["verdict"] == "Keep"
+    assert overridden["final_verdict"] == "Safe to remove"
+
+    # subsequent approve applies machine_verdict ("Keep"), NOT the previous human override!
+    approved = client.post(
+        f"/api/cases/{cid}/decide",
+        json={"actor_name": "Priya", "action": "approve", "reason": "Restoring machine verdict"},
+    ).json()
+    assert approved["decisions"][-1]["verdict"] == "Keep"
+    assert approved["final_verdict"] == "Keep"
+
+    # invalid supersedes_decision_id -> 400
+    bad_super = client.post(
+        f"/api/cases/{cid}/decide",
+        json={
+            "actor_name": "Priya",
+            "action": "correct",
+            "override_verdict": "Ask someone",
+            "supersedes_decision_id": "dec_does_not_exist",
+            "reason": "Correction",
+        },
+    )
+    assert bad_super.status_code == 400

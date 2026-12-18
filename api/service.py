@@ -267,27 +267,39 @@ class CaseService:
         case = self.db.get_case(case_id)
         if not case:
             raise KeyError(f"Case '{case_id}' not found")
+        if case.get("status") != "completed":
+            raise ValueError("Decisions can only be recorded on completed cases.")
 
         actor = actor_name.strip()
         why = reason.strip()
         if not actor or not why:
             raise ValueError("Named human actor and one-line reason are required.")
 
+        if action in ("override", "correct") and not override_verdict:
+            raise ValueError(f"override_verdict is required when action is '{action}'.")
+
         existing_decisions = case.get("decisions", [])
+        if supersedes_decision_id:
+            if not any(d["id"] == supersedes_decision_id for d in existing_decisions):
+                raise ValueError(
+                    f"supersedes_decision_id '{supersedes_decision_id}' does not belong to this case."
+                )
+
         if existing_decisions and not supersedes_decision_id and action != "correct":
             # Guard against duplicate decision retains on double-click
             last = existing_decisions[-1]
             if last["actor_name"] == actor and last["reason"] == why and last["action"] == action:
                 return case
 
-        final_verdict = override_verdict or case.get("verdict") or Verdict.ASK_SOMEONE.value
+        machine_verdict = case.get("machine_verdict") or case.get("verdict") or Verdict.ASK_SOMEONE.value
+        applied_verdict = machine_verdict if action == "approve" else str(override_verdict)
         decision_id = f"dec_{uuid.uuid4().hex[:10]}"
         doc_id = f"decision-{case_id}-{decision_id}"
         supersede_note = f" (supersedes {supersedes_decision_id})" if supersedes_decision_id else ""
 
         content = (
             f"HUMAN DECISION ({action.upper()}{supersede_note}) on {case['question']} | "
-            f"By: {actor} | Verdict applied: {final_verdict} | Reason: {why}"
+            f"By: {actor} | Verdict applied: {applied_verdict} | Reason: {why}"
         )
         self.memory_store.retain_record(
             RetainRecordInput(
@@ -301,7 +313,7 @@ class CaseService:
                 metadata={
                     "case_id": case_id,
                     "action": action,
-                    "verdict": final_verdict,
+                    "verdict": applied_verdict,
                     "supersedes_decision_id": supersedes_decision_id or "",
                 },
             )
@@ -312,11 +324,12 @@ class CaseService:
             case_id=case_id,
             actor_name=actor,
             action=action,
-            verdict=final_verdict,
+            verdict=applied_verdict,
             reason=why,
             retained_document_id=doc_id,
             supersedes_decision_id=supersedes_decision_id,
         )
+        self.db.set_final_verdict(case_id, applied_verdict)
 
         if case.get("room_id"):
             try:
@@ -325,7 +338,7 @@ class CaseService:
                     actor_name=actor,
                     action=action,
                     reason=why,
-                    verdict=final_verdict,
+                    verdict=applied_verdict,
                 )
                 transcript = self._get_coordinator().fetch_room_transcript(case["room_id"])
                 payload = dict(case.get("payload") or {})
@@ -333,7 +346,9 @@ class CaseService:
                 self.db.save_case_result(
                     case_id=case_id,
                     status=case["status"],
-                    verdict=final_verdict,
+                    verdict=machine_verdict,
+                    machine_verdict=machine_verdict,
+                    final_verdict=applied_verdict,
                     payload=payload,
                 )
             except Exception as exc:

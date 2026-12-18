@@ -63,6 +63,8 @@ class AppDatabase:
                     room_id TEXT,
                     room_url TEXT,
                     verdict TEXT,
+                    machine_verdict TEXT,
+                    final_verdict TEXT,
                     payload_json TEXT NOT NULL,
                     no_memory_answer TEXT,
                     created_at TEXT NOT NULL,
@@ -83,6 +85,14 @@ class AppDatabase:
                 );
                 """
             )
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(cases)").fetchall()
+            }
+            if "machine_verdict" not in cols:
+                conn.execute("ALTER TABLE cases ADD COLUMN machine_verdict TEXT")
+            if "final_verdict" not in cols:
+                conn.execute("ALTER TABLE cases ADD COLUMN final_verdict TEXT")
             now = _utc_now()
             for rule in SAMPLE_RULES:
                 conn.execute(
@@ -194,6 +204,8 @@ class AppDatabase:
         room_id: str | None = None,
         room_url: str | None = None,
         verdict: str | None = None,
+        machine_verdict: str | None = None,
+        final_verdict: str | None = None,
         stalled_step: str | None = None,
         error_message: str | None = None,
         no_memory_answer: str | None = None,
@@ -209,6 +221,8 @@ class AppDatabase:
                     room_id = COALESCE(?, room_id),
                     room_url = COALESCE(?, room_url),
                     verdict = ?,
+                    machine_verdict = COALESCE(?, machine_verdict),
+                    final_verdict = COALESCE(?, final_verdict),
                     payload_json = ?,
                     no_memory_answer = COALESCE(?, no_memory_answer),
                     updated_at = ?
@@ -221,11 +235,20 @@ class AppDatabase:
                     room_id,
                     room_url,
                     verdict,
+                    machine_verdict if machine_verdict is not None else verdict,
+                    final_verdict,
                     json.dumps(payload, ensure_ascii=False),
                     no_memory_answer,
                     now,
                     case_id,
                 ),
+            )
+
+    def set_final_verdict(self, case_id: str, final_verdict: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE cases SET final_verdict = ?, updated_at = ? WHERE id = ?",
+                (final_verdict, _utc_now(), case_id),
             )
 
     def set_no_memory_answer(self, case_id: str, answer: str) -> None:
