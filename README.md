@@ -2,6 +2,9 @@
 
 > **"It remembers why, and it notices when why has expired."**
 
+**Live Deployment:** https://why-is-this-here-omega.vercel.app  
+**Repository:** https://github.com/MoulendraBalaji/why-is-this-here
+
 An operations and engineering rule-inspection agent built for **HackwithHyderabad 4.0**. Before anyone deletes a mysterious rule, timeout, or business exception, **Why Is This Here?** recalls why it was created, checks whether that reason still holds, and records the human decision back into memory.
 
 ## Architecture
