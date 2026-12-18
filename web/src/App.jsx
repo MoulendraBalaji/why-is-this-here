@@ -5,6 +5,7 @@ import {
   ArrowLeftIcon,
   CheckCircleIcon,
   ChevronDownIcon,
+  CloseIcon,
   CopyIcon,
   ExternalLinkIcon,
   RefreshIcon,
@@ -12,6 +13,70 @@ import {
   TagIcon,
   VerdictShape,
 } from './icons.jsx';
+
+const STAGES = [
+  { key: 'room_opened', label: 'Room opened' },
+  { key: 'recalling', label: 'Historian recalling' },
+  { key: 'challenging', label: 'Challenger testing' },
+];
+
+function StageStepper({ stage }) {
+  const idx = Math.max(
+    0,
+    STAGES.findIndex((s) => s.key === stage)
+  );
+  return (
+    <div className="stage-stepper" role="status" aria-live="polite" aria-label="Evaluation progress">
+      <ol className="stage-list">
+        {STAGES.map((step, i) => {
+          const state = i < idx ? 'done' : i === idx ? 'active' : 'pending';
+          return (
+            <li key={step.key} className={`stage-step is-${state}`}>
+              <span className="stage-marker" aria-hidden="true">
+                {state === 'done' ? '✓' : state === 'active' ? <span className="stage-pulse" /> : i + 1}
+              </span>
+              <span className="stage-label">{step.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function SkeletonCord() {
+  return (
+    <div className="story-columns skeleton-story" aria-hidden="true">
+      <div className="cord-column">
+        <div className="cord-anchor">
+          <span className="cord-anchor-pin" />
+          <span>Recalling company memory…</span>
+        </div>
+        <div className="cord-list">
+          {[0, 1].map((n) => (
+            <div key={n} className="knot-item">
+              <span className="knot-segment" />
+              <span className="knot-dot" />
+              <div className="knot-skeleton-card">
+                <span className="skeleton-line is-short" />
+                <span className="skeleton-line" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="verdict-column">
+        <div className="verdict-tag-wrap">
+          <span className="verdict-tie" />
+          <div className="verdict-tag is-skeleton">
+            <span className="skeleton-line is-short" />
+            <span className="skeleton-line" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const ROLE_LABELS = {
   origin: 'Origin',
@@ -106,11 +171,33 @@ export default function App() {
   const [teachSourceId, setTeachSourceId] = useState('');
   const [teachBusy, setTeachBusy] = useState(false);
 
+  // Field-level validation & toast notifications
+  const [questionError, setQuestionError] = useState('');
+  const [teachError, setTeachError] = useState('');
+  const [decisionError, setDecisionError] = useState('');
+  const [toasts, setToasts] = useState([]);
+
   const inFlightRef = useRef(false);
+
+  function pushToast(message, tone = 'info') {
+    const id = `toast_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }
+
+  function dismissToast(id) {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
 
   function updateReviewerName(val) {
     setReviewerName(val);
     saveStoredReviewer(val);
+    if (val.trim()) {
+      setTeachError('');
+      setDecisionError('');
+    }
   }
 
   function loadHealth() {
@@ -145,6 +232,7 @@ export default function App() {
       navigator.clipboard.writeText(text).catch(() => {});
     }
     setCopiedId(text);
+    pushToast('Copied ID to clipboard', 'info');
     setTimeout(() => setCopiedId((prev) => (prev === text ? '' : prev)), 1800);
   }
 
@@ -155,8 +243,15 @@ export default function App() {
 
   async function inspectRule(nextQuestion) {
     const q = nextQuestion.trim();
-    if (!q || inFlightRef.current) return;
+    if (!q) {
+      setQuestionError('Enter a rule or setting you are thinking about removing.');
+      return;
+    }
+    if (inFlightRef.current) return;
     inFlightRef.current = true;
+    setQuestionError('');
+    setTeachError('');
+    setDecisionError('');
     setLoading(true);
     setErrorMsg('');
     setExpandedKnotId(null);
@@ -177,7 +272,9 @@ export default function App() {
         setActiveCase(result);
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Could not inspect this rule. Please retry.');
+      const msg = err.message || 'Could not inspect this rule. Please retry.';
+      setErrorMsg(msg);
+      pushToast(msg, 'error');
     } finally {
       setLoading(false);
       inFlightRef.current = false;
@@ -186,14 +283,19 @@ export default function App() {
 
   async function handleToggleCompare() {
     const next = !compareMemoryOff;
-    setCompareMemoryOff(next);
-    if (next && activeCase && !activeCase.no_memory_answer) {
+    if (!next) {
+      setCompareMemoryOff(false);
+      return;
+    }
+    setCompareMemoryOff(true);
+    if (activeCase && !activeCase.no_memory_answer) {
       setComparingLoading(true);
       try {
         const updated = await api.compareNoMemory(activeCase.id);
         setActiveCase(updated);
       } catch (err) {
-        setErrorMsg(err.message || 'Could not fetch without-memory comparison.');
+        setCompareMemoryOff(false);
+        pushToast(err.message || 'Could not fetch without-memory comparison.', 'error');
       } finally {
         setComparingLoading(false);
       }
@@ -205,10 +307,18 @@ export default function App() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const retried = await api.retryCase(activeCase.id);
+      let retried = await api.retryCase(activeCase.id);
       setActiveCase(retried);
+      while (retried && retried.status === 'running') {
+        await new Promise((r) => setTimeout(r, 600));
+        retried = await api.getCase(retried.id);
+        setActiveCase(retried);
+      }
+      if (retried.status === 'completed') {
+        pushToast('Evaluation completed on retry.', 'success');
+      }
     } catch (err) {
-      setErrorMsg(err.message || 'Retry failed.');
+      pushToast(err.message || 'Retry failed.', 'error');
     } finally {
       setLoading(false);
     }
@@ -216,12 +326,16 @@ export default function App() {
 
   async function handleDecision(action) {
     if (!activeCase || decisionBusy) return;
-    if (!reviewerName.trim() || !decisionReason.trim()) {
-      setErrorMsg('Enter your name in "Reviewing as" and a one-line reason before recording a decision.');
+    if (!reviewerName.trim()) {
+      setDecisionError('Enter your name in "Reviewing as" first.');
+      return;
+    }
+    if (!decisionReason.trim()) {
+      setDecisionError('Enter a one-line reason for your decision.');
       return;
     }
     setDecisionBusy(true);
-    setErrorMsg('');
+    setDecisionError('');
     setDecisionSavedNote('');
     try {
       const updated = await api.decideCase(activeCase.id, {
@@ -236,8 +350,11 @@ export default function App() {
       setCorrectingId(null);
       setOverrideOpen(false);
       setDecisionSavedNote('Recorded in Hindsight');
+      pushToast('Decision recorded in Hindsight.', 'success');
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to record decision.');
+      const msg = err.message || 'Failed to record decision.';
+      setDecisionError(msg);
+      pushToast(msg, 'error');
     } finally {
       setDecisionBusy(false);
     }
@@ -246,12 +363,16 @@ export default function App() {
   async function handleTeach(e) {
     e.preventDefault();
     if (!activeCase || teachBusy) return;
-    if (!reviewerName.trim() || !teachReason.trim()) {
-      setErrorMsg('Enter your name in "Reviewing as" and the missing reason to teach Hindsight.');
+    if (!reviewerName.trim()) {
+      setTeachError('Enter your name in "Reviewing as" first.');
+      return;
+    }
+    if (!teachReason.trim()) {
+      setTeachError('Enter the missing reason before submitting.');
       return;
     }
     setTeachBusy(true);
-    setErrorMsg('');
+    setTeachError('');
     setDecisionSavedNote('');
     try {
       const rerun = await api.teachCase(activeCase.id, {
@@ -263,8 +384,15 @@ export default function App() {
       setTeachReason('');
       setTeachSourceId('');
       setExpandedKnotId(null);
+      if (rerun?.payload?.taught_status === 'saved_still_indexing') {
+        pushToast('Saved in Hindsight — still indexing. Re-check in a moment.', 'info');
+      } else {
+        pushToast('Reason saved and memory re-checked.', 'success');
+      }
     } catch (err) {
-      setErrorMsg(err.message || 'Could not retain the taught reason.');
+      const msg = err.message || 'Could not retain the taught reason.';
+      setTeachError(msg);
+      pushToast(msg, 'error');
     } finally {
       setTeachBusy(false);
     }
@@ -379,22 +507,31 @@ export default function App() {
             </label>
             <input
               id="rule-input"
-              className="ask-input"
+              className={`ask-input ${questionError ? 'is-invalid' : ''}`}
               type="text"
               placeholder="e.g. Can I remove the 30-second delay before retrying a payment?"
               value={question}
-              onChange={(e) => setQuestion(e.target.value)}
+              onChange={(e) => {
+                setQuestion(e.target.value);
+                if (questionError) setQuestionError('');
+              }}
               disabled={loading}
             />
-            <button type="submit" className={`btn-primary ${loading ? 'is-loading' : ''}`} disabled={loading || !question.trim()}>
+            <button type="submit" className={`btn-primary ${loading ? 'is-loading' : ''}`} disabled={loading}>
               {loading ? <span className="btn-spinner" aria-hidden="true" /> : <SearchIcon size={17} />}
-              <span>{loading ? 'Checking memory...' : 'Inspect tag'}</span>
+              <span>{loading ? 'Opening room...' : 'Inspect tag'}</span>
             </button>
           </form>
 
+          {questionError && (
+            <p className="field-error" role="alert">
+              {questionError}
+            </p>
+          )}
+
           {loading && (
-            <div className="loading-note" aria-live="polite">
-              Intake opened a Band room. Historian is recalling Tiffinly records from Hindsight and Challenger is testing whether the reason still holds...
+            <div className="loading-stage-wrap">
+              <StageStepper stage="room_opened" />
             </div>
           )}
 
@@ -534,30 +671,37 @@ export default function App() {
             </div>
           )}
 
-          {activeCase.status !== 'completed' && (
-            <div className="alert-box" role="alert" style={{ marginBottom: '1.5rem' }}>
-              <AlertIcon size={18} />
-              <div className="alert-body">
-                <strong>
-                  {activeCase.stalled_step
-                    ? `Stalled at ${activeCase.stalled_step}`
-                    : 'Evaluation incomplete'}
-                </strong>
-                <span>{activeCase.error_message || 'The agent handoff did not complete.'}</span>
-              </div>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={handleRetry}
-                disabled={loading}
-              >
-                {loading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={15} />}
-                <span>{loading ? 'Retrying...' : 'Retry handoff'}</span>
-              </button>
+          {activeCase.status === 'running' ? (
+            <div className="running-case-view">
+              <StageStepper stage={activeCase.stage || 'room_opened'} />
+              <SkeletonCord />
             </div>
-          )}
+          ) : (
+            <>
+              {activeCase.status !== 'completed' && (
+                <div className="alert-box" role="alert" style={{ marginBottom: '1.5rem' }}>
+                  <AlertIcon size={18} />
+                  <div className="alert-body">
+                    <strong>
+                      {activeCase.stalled_step
+                        ? `Stalled at ${activeCase.stalled_step}`
+                        : 'Evaluation incomplete'}
+                    </strong>
+                    <span>{activeCase.error_message || 'The agent handoff did not complete.'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleRetry}
+                    disabled={loading}
+                  >
+                    {loading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={15} />}
+                    <span>{loading ? 'Retrying...' : 'Retry handoff'}</span>
+                  </button>
+                </div>
+              )}
 
-          {compareMemoryOff && (
+              {compareMemoryOff && (
             <section className="compare-strip" aria-label="Memory OFF vs Memory ON comparison">
               <article className="compare-card is-off">
                 <p className="panel-eyebrow">Memory OFF · Same model, recall disabled</p>
@@ -842,13 +986,21 @@ export default function App() {
                           disabled={teachBusy}
                         />
                         <textarea
-                          className="field"
+                          className={`field ${teachError ? 'is-invalid' : ''}`}
                           rows={2}
                           placeholder="Why does this rule exist (or why has that reason ended)?"
                           value={teachReason}
-                          onChange={(e) => setTeachReason(e.target.value)}
+                          onChange={(e) => {
+                            setTeachReason(e.target.value);
+                            if (teachError) setTeachError('');
+                          }}
                           disabled={teachBusy}
                         />
+                        {teachError && (
+                          <p className="field-error" role="alert">
+                            {teachError}
+                          </p>
+                        )}
                         <div>
                           <button type="submit" className="btn-primary" disabled={teachBusy}>
                             {teachBusy && <span className="btn-spinner" aria-hidden="true" />}
@@ -924,13 +1076,21 @@ export default function App() {
                       )}
 
                       <input
-                        className="field"
+                        className={`field ${decisionError ? 'is-invalid' : ''}`}
                         type="text"
                         placeholder="One-line reason for this decision"
                         value={decisionReason}
-                        onChange={(e) => setDecisionReason(e.target.value)}
+                        onChange={(e) => {
+                          setDecisionReason(e.target.value);
+                          if (decisionError) setDecisionError('');
+                        }}
                         disabled={decisionBusy}
                       />
+                      {decisionError && (
+                        <p className="field-error" role="alert">
+                          {decisionError}
+                        </p>
+                      )}
 
                       {!correctingId ? (
                         <div className="signoff-action-row">
@@ -1019,7 +1179,27 @@ export default function App() {
               </div>
             </aside>
           </div>
+            </>
+          )}
         </main>
+      )}
+
+      {toasts.length > 0 && (
+        <div className="toast-stack" aria-live="polite" aria-label="Notifications">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast-item is-${t.tone}`}>
+              <span>{t.message}</span>
+              <button
+                type="button"
+                className="toast-close"
+                aria-label="Dismiss notification"
+                onClick={() => dismissToast(t.id)}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
