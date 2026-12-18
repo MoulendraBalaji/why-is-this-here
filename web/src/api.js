@@ -1,4 +1,7 @@
+import { createFixtureClient } from './fixtures.js';
+
 const API_BASE = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE) || '';
+const USE_FIXTURES = typeof import.meta !== 'undefined' && import.meta.env?.VITE_USE_FIXTURES === '1';
 
 export const REQUEST_TIMEOUT_MS = 90_000;
 
@@ -91,7 +94,7 @@ async function request(path, options = {}) {
   return data;
 }
 
-export const api = {
+const liveApi = {
   getHealth: () => request('/api/health'),
   getRules: () => request('/api/rules'),
   getCase: (caseId) => request(`/api/cases/${caseId}`),
@@ -117,3 +120,5 @@ export const api = {
       body: JSON.stringify(body),
     }),
 };
+
+export const api = USE_FIXTURES ? createFixtureClient() : liveApi;
