@@ -79,8 +79,12 @@ flowchart LR
    pytest -v
    ```
 
+## Band Dispatch Modes
+- **`websocket` (recommended for live demo & local run):** `python -m agents.runner` keeps two separate persistent `band-sdk` agent processes (`Historian` and `Challenger`) online over WebSockets. `Intake` opens a Band room and mentions `@Historian`; `Historian` recalls Hindsight and mentions `@Challenger`; if either worker goes offline, the handoff stalls at 30s and never fakes a completion.
+- **`serverless` (Vercel):** `Intake`, `Historian`, and `Challenger` run inside the same API request using their three distinct Band credentials and post each step into the real Band room over REST. This has weaker process isolation than separate live WebSocket workers and is surfaced in the header status indicator.
+
 ## Known Limitations
-- **Three Band identities required:** Local WebSocket mode (`BAND_DISPATCH_MODE=websocket`) requires three distinct remote agents registered in `app.band.ai/agents` and `agents.runner` running.
+- **Persistent single-process requirement for live demos:** Locally, SQLite persists cases and decisions in `data/app.db`. When deployed on Vercel (`VERCEL=1`), SQLite lives in ephemeral `/tmp/why_is_this_here.db` per serverless instance, so `decide`, `teach`, and `retry` can return 404 after a cold start. Run the live demo on a single persistent process (`uvicorn api.main:app` + `python -m agents.runner`).
+- **Three Band identities required:** Live Band rooms require three distinct remote agents registered in `app.band.ai/agents`.
 - **Groq free-tier rate limits:** `openai/gpt-oss-120b` free tier is ~8,000 TPM / 10 RPM / 100 RPD. Calls are capped (`max_completion_tokens=600`, `reasoning_effort="low"`) and sequential during Memory Switch comparison, with an optional response cache (`GROQ_CACHE_ENABLED=1`).
-- **Serverless SQLite on Vercel:** When deployed to Vercel (`VERCEL=1`), SQLite persists in ephemeral `/tmp/why_is_this_here.db` per instance while durable memory lives in Hindsight Cloud.
-- **Synthetic dataset:** Tiffinly is a fictional company created for demonstration purposes.
+- **Synthetic dataset:** Tiffinly is a fictional company created for demonstration purposes and is clearly labelled as synthetic in memory and UI.

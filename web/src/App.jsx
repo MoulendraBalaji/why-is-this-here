@@ -38,6 +38,8 @@ function formatDate(iso) {
 
 export default function App() {
   const [rules, setRules] = useState([]);
+  const [rulesError, setRulesError] = useState('');
+  const [rulesLoading, setRulesLoading] = useState(true);
   const [question, setQuestion] = useState('');
   const [activeCase, setActiveCase] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -62,29 +64,21 @@ export default function App() {
 
   const inFlightRef = useRef(false);
 
-  useEffect(() => {
+  function loadRules() {
+    setRulesLoading(true);
+    setRulesError('');
     api
       .getRules()
       .then((res) => setRules(res.rules || []))
-      .catch(() => {
-        setRules([
-          {
-            id: 'R1',
-            title: '30-second delay before retrying a failed payment',
-            question: 'Can I remove the 30-second delay before retrying a payment?',
-          },
-          {
-            id: 'R2',
-            title: 'No Friday dispatch to Meridian FinServe (Madhapur)',
-            question: 'Can I remove the no Friday dispatch rule for Meridian FinServe?',
-          },
-          {
-            id: 'R3',
-            title: 'Second approval required for vendor Annapurna Dairy',
-            question: 'Can I remove the second approval for vendor Annapurna Dairy?',
-          },
-        ]);
-      });
+      .catch((err) => {
+        setRules([]);
+        setRulesError(err.message || 'Backend unavailable — could not load rules.');
+      })
+      .finally(() => setRulesLoading(false));
+  }
+
+  useEffect(() => {
+    loadRules();
   }, []);
 
   async function inspectRule(nextQuestion) {
@@ -281,27 +275,36 @@ export default function App() {
 
           <section className="rail-section" aria-label="Sample rules on inspection tags">
             <p className="rail-label">Tiffinly sample tags (synthetic dataset)</p>
-            <div className="rail-bar">
-              {rules.map((rule) => (
-                <button
-                  key={rule.id}
-                  type="button"
-                  className="hanging-sample"
-                  disabled={loading}
-                  onClick={() => {
-                    setQuestion(rule.question);
-                    inspectRule(rule.question);
-                  }}
-                >
-                  <span className="sample-cord" aria-hidden="true" />
-                  <span className="sample-tag">
-                    <span className="tag-grommet" aria-hidden="true" />
-                    <span className="sample-code">{rule.id}</span>
-                    <span className="sample-title">{rule.title}</span>
-                  </span>
+            {rulesError ? (
+              <div className="alert-box" role="alert">
+                <strong>Backend offline:</strong> {rulesError}{' '}
+                <button type="button" className="btn-secondary" onClick={loadRules} disabled={rulesLoading}>
+                  {rulesLoading ? 'Retrying...' : 'Retry'}
                 </button>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="rail-bar">
+                {rules.map((rule) => (
+                  <button
+                    key={rule.id}
+                    type="button"
+                    className="hanging-sample"
+                    disabled={loading}
+                    onClick={() => {
+                      setQuestion(rule.question);
+                      inspectRule(rule.question);
+                    }}
+                  >
+                    <span className="sample-cord" aria-hidden="true" />
+                    <span className="sample-tag">
+                      <span className="tag-grommet" aria-hidden="true" />
+                      <span className="sample-code">{rule.id}</span>
+                      <span className="sample-title">{rule.title}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         </main>
       ) : (

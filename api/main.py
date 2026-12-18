@@ -205,7 +205,13 @@ def health() -> dict:
 
 @app.get("/api/rules")
 def list_rules() -> dict:
-    return {"rules": get_service().db.list_rules()}
+    try:
+        return {"rules": get_service().db.list_rules()}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Rule store unavailable; verify database state and retry.",
+        ) from exc
 
 
 @app.get("/api/suggest")
