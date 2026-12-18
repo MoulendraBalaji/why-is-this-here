@@ -130,18 +130,21 @@ def record_all(beat3_only: bool = False) -> None:
                     record_video_size={"width": 1920, "height": 1080},
                 )
                 page = ctx1.new_page()
+                t1 = time.monotonic()
                 page.goto(BASE_URL, wait_until="networkidle")
                 page.wait_for_timeout(1200)
-                page.get_by_role("button", name="Memory comparison:").click()
+                page.get_by_role("button", name="Compare without memory").click()
                 page.wait_for_timeout(600)
-                page.get_by_role("button", name="R1").click()
-                page.wait_for_selector(".verdict-tag", timeout=60000)
+                page.locator(".hanging-sample", has_text="R1").click()
+                page.wait_for_selector(".verdict-keep", timeout=90000)
+                print(f"[Beat 1] verdict_keep at {time.monotonic() - t1:.2f}s")
                 page.wait_for_timeout(1500)
                 first_knot = page.locator(".knot-btn").first
                 first_knot.click()
                 page.wait_for_timeout(2500)
                 v1_path = Path(page.video.path())
                 ctx1.close()
+                time.sleep(8.0)
 
                 # --- Beat 2: Friday dispatch frays -> Safe to remove -> Human approves (R2) ---
                 ctx2 = browser.new_context(
@@ -150,22 +153,26 @@ def record_all(beat3_only: bool = False) -> None:
                     record_video_size={"width": 1920, "height": 1080},
                 )
                 page = ctx2.new_page()
+                t2 = time.monotonic()
                 page.goto(BASE_URL, wait_until="networkidle")
                 page.wait_for_timeout(800)
-                page.get_by_role("button", name="R2").click()
-                page.wait_for_selector(".verdict-tag", timeout=60000)
+                page.locator(".hanging-sample", has_text="R2").click()
+                page.wait_for_selector(".verdict-remove", timeout=90000)
+                print(f"[Beat 2] verdict_remove at {time.monotonic() - t2:.2f}s")
                 page.wait_for_timeout(1800)
                 page.locator(".fray-callout").first.scroll_into_view_if_needed()
                 page.wait_for_timeout(1200)
-                page.get_by_placeholder("Your name (required)").fill("Meera Krishnan")
-                page.get_by_placeholder("One-line reason for this decision").fill(
+                page.locator("#reviewer-name-input").fill("Meera Krishnan")
+                page.locator("#decision-reason-input").fill(
                     "Confirmed Meridian Tower-B Friday desk open; removing skip filter."
                 )
                 page.get_by_role("button", name="Approve verdict").click()
-                page.wait_for_selector(".decision-row", timeout=20000)
+                page.wait_for_selector(".ledger-entry", timeout=20000)
+                print(f"[Beat 2] approved at {time.monotonic() - t2:.2f}s")
                 page.wait_for_timeout(2000)
                 v2_path = Path(page.video.path())
                 ctx2.close()
+                time.sleep(8.0)
 
             # --- Beat 3: Vendor approval Ask someone -> Teach live -> Re-ask (R3) ---
             ctx3 = browser.new_context(
@@ -174,18 +181,22 @@ def record_all(beat3_only: bool = False) -> None:
                 record_video_size={"width": 1920, "height": 1080},
             )
             page = ctx3.new_page()
+            t3 = time.monotonic()
             page.goto(BASE_URL, wait_until="networkidle")
             page.wait_for_timeout(800)
-            page.get_by_role("button", name="R3").click()
-            page.wait_for_selector(".verdict-tag", timeout=60000)
+            page.locator(".hanging-sample", has_text="R3").click()
+            page.wait_for_selector(".verdict-ask", timeout=90000)
+            print(f"[Beat 3] verdict_ask at {time.monotonic() - t3:.2f}s")
             page.wait_for_timeout(1800)
-            page.get_by_placeholder("Your name (e.g. Priya Nair)").fill("Priya Nair")
-            page.get_by_placeholder("Source ID (optional, e.g. DEC-201)").fill("DEC-201")
-            page.get_by_placeholder("Why does this rule exist (or why has that reason ended)?").fill(
+            page.locator("#reviewer-name-input").fill("Priya Nair")
+            page.locator("#teach-source-input").fill("DEC-201")
+            page.locator("#teach-reason-input").fill(
                 "Annapurna Dairy invoices above ₹50,000 require second finance sign-off after the 2024 duplicate-billing audit."
             )
             page.get_by_role("button", name="Record reason & re-ask").click()
+            page.wait_for_selector(".learning-banner.is-updated", timeout=90000)
             page.wait_for_selector(".verdict-keep", timeout=90000)
+            print(f"[Beat 3] taught_keep at {time.monotonic() - t3:.2f}s")
             page.wait_for_timeout(3000)
             v3_path = Path(page.video.path())
             ctx3.close()

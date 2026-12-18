@@ -58,7 +58,7 @@ flowchart LR
    python -m venv .venv
    # Windows PowerShell:
    .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
+   pip install -r requirements.txt -r requirements-dev.txt
    ```
 
 2. **Environment & Band agent credentials**
@@ -81,11 +81,21 @@ flowchart LR
    uvicorn api.main:app --reload --port 8000
    # In a second terminal:
    cd web && npm install && npm run dev
+   # For UI work without spending API quota (uses canned cases in web/src/fixtures.js):
+   VITE_USE_FIXTURES=1 npm run dev
    ```
 
-6. **Run tests**
+6. **Run tests & build**
    ```bash
-   pytest -v
+   pytest -q
+   node --test web/src/api.test.mjs
+   cd web && npm run build
+   ```
+
+7. **Record & render the 1920x1080 demo video**
+   ```bash
+   python scripts/record_demo.py
+   cd video && npx remotion render src/index.ts DemoVideo out/why-is-this-here-demo.mp4
    ```
 
 ## Band Dispatch Modes

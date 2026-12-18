@@ -280,6 +280,28 @@ class CaseService:
                     "transcript": [],
                 },
             )
+        except HindsightServiceError as exc:
+            safe_msg = redact_secrets(str(exc))
+            if "memory unavailable" not in safe_msg.lower():
+                safe_msg = f"Memory unavailable: {safe_msg}"
+            self.db.save_case_result(
+                case_id=case_id,
+                status="error",
+                verdict=Verdict.ASK_SOMEONE.value,
+                stalled_step="Hindsight",
+                error_message=safe_msg,
+                payload={
+                    "verified": VerifiedVerdict(
+                        verdict=Verdict.ASK_SOMEONE,
+                        what_was_found=safe_msg,
+                        what_is_missing=["Hindsight memory service connection"],
+                        who_to_ask=["Team lead / Hindsight configuration"],
+                        guardrail_notes=["Memory unavailable — verdict withheld at Ask someone."],
+                    ).model_dump(mode="json"),
+                    "knots": [],
+                    "transcript": [],
+                },
+            )
         except Exception as exc:
             logger.exception("Unhandled error in case %s: %s", case_id, redact_secrets(str(exc)))
             generic_msg = (

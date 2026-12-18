@@ -12,6 +12,7 @@ import api.main as api_main
 from agents.band_agents import BandStallError
 from api.db import AppDatabase
 from api.service import CaseService
+from memory.hindsight_store import HindsightMemoryStore
 from memory.models import MemoryRecord, RecallBundle, Verdict, VerifiedVerdict
 
 
@@ -514,3 +515,46 @@ def test_async_background_case_stages_and_serverless_sync_mode(tmp_path: Path, m
     assert sync_res.status_code == 200
     assert sync_res.json()["status"] == "completed"
     assert sync_res.json()["stage"] == "done"
+
+
+def test_missing_hindsight_key_returns_ask_someone_not_500(tmp_path: Path, monkeypatch) -> None:
+    from agents.band_agents import BandRoomCoordinator
+    from agents.band_config import BandIdentity, BandTeamConfig
+
+    monkeypatch.delenv("HINDSIGHT_API_KEY", raising=False)
+    monkeypatch.setenv("BAND_DISPATCH_MODE", "serverless")
+    monkeypatch.setenv("VERCEL", "1")
+
+    fake_rest = MagicMock()
+    fake_rest.agent_api_chats.create_agent_chat.return_value.data.id = "room-nokey"
+    fake_rest.agent_api_messages.list_agent_chat_messages.return_value.data = []
+    monkeypatch.setattr("agents.band_agents.RestClient", lambda *a, **kw: fake_rest)
+    cfg = BandTeamConfig(
+        intake=BandIdentity(role="intake", agent_id="a", api_key="k", handle="h/a"),
+        historian=BandIdentity(role="historian", agent_id="b", api_key="k", handle="h/b"),
+        challenger=BandIdentity(role="challenger", agent_id="c", api_key="k", handle="h/c"),
+    )
+
+    store = HindsightMemoryStore(api_key="")
+    db = AppDatabase(db_path=tmp_path / "nokey.db")
+    coordinator = BandRoomCoordinator(
+        team_config=cfg,
+        memory_store=store,
+        llm=MagicMock(),
+    )
+    service = CaseService(db=db, memory_store=store, llm=MagicMock(), coordinator=coordinator)
+
+    monkeypatch.setattr(api_main, "_service", service)
+    api_main._rate_limiter = api_main.ClientRateLimiter(max_requests=20, window_seconds=60.0)
+    client = TestClient(api_main.app)
+    res = client.post("/api/cases", json={"question": "Can I remove the 30s retry delay?"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] in ("completed", "error")
+    assert body["verdict"] == "Ask someone"
+    text_blob = (
+        (body.get("error_message") or "")
+        + " "
+        + (body.get("payload", {}).get("verified", {}).get("what_was_found") or "")
+    ).lower()
+    assert "memory unavailable" in text_blob or "not configured" in text_blob

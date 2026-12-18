@@ -501,6 +501,7 @@ class BandRoomCoordinator:
         hist_payload: dict[str, Any] | None = None
         chal_payload: dict[str, Any] | None = None
         challenging_emitted = False
+        hist_deadline_reset = False
         poll_interval = 0.8
 
         while time.monotonic() < deadline:
@@ -509,6 +510,11 @@ class BandRoomCoordinator:
                 wire = extract_wire_payload(getattr(m, "content", "") or "")
                 if wire and wire.get("stage") == "historian" and wire.get("run_id") == run_id:
                     hist_payload = wire.get("data")
+                    if not hist_deadline_reset:
+                        # Give Challenger its own full silence budget once Historian hands off
+                        deadline = time.monotonic() + self.timeout_seconds
+                        hist_deadline_reset = True
+                        poll_interval = 0.8
                     if not challenging_emitted and on_stage:
                         on_stage("challenging")
                         challenging_emitted = True

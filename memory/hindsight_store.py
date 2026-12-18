@@ -41,10 +41,10 @@ class HindsightMemoryStore:
         self.api_key = (api_key or os.environ.get("HINDSIGHT_API_KEY") or "").strip()
         self.bank_id = (bank_id or os.environ.get("HINDSIGHT_BANK_ID") or "tiffinly-reasons").strip()
         self.timeout = timeout
-        if not self.api_key:
-            raise HindsightServiceError("HINDSIGHT_API_KEY is not configured")
 
     def _client(self) -> Hindsight:
+        if not self.api_key:
+            raise HindsightServiceError("HINDSIGHT_API_KEY is not configured")
         return Hindsight(base_url=self.base_url, api_key=self.api_key, timeout=self.timeout)
 
     def ensure_bank(self, name: str = "Tiffinly rule history") -> None:

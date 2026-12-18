@@ -377,14 +377,14 @@ export const DemoVideo: React.FC<DemoProps> = ({
       >
         <Video
           src={staticFile("clips/beat1_memory_off_keep.mp4")}
-          trimBefore={22 * fps}
-          playbackRate={0.62}
+          trimBefore={25 * fps}
+          playbackRate={0.6}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
         <CaptionBanner
           stepLabel="2 · MEMORY ON -> KEEP"
-          caption="Left: generic LLM guesswork. Right: recalled LOG-209 / INC-204 double-charge trace -> KEEP."
+          caption="Left: generic LLM guesswork. Right: recalled INC-204 double-charge trace + DEC-019 -> KEEP."
         />
       </Sequence>
 
@@ -395,7 +395,8 @@ export const DemoVideo: React.FC<DemoProps> = ({
       >
         <Video
           src={staticFile("clips/beat2_friday_fray_approve.mp4")}
-          trimBefore={24 * fps}
+          trimBefore={22 * fps}
+          playbackRate={0.98}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
@@ -412,8 +413,8 @@ export const DemoVideo: React.FC<DemoProps> = ({
       >
         <Video
           src={staticFile("clips/beat3_vendor_teach_rerun.mp4")}
-          trimBefore={25 * fps}
-          playbackRate={1.08}
+          trimBefore={19 * fps}
+          playbackRate={1.25}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
@@ -430,8 +431,8 @@ export const DemoVideo: React.FC<DemoProps> = ({
       >
         <Video
           src={staticFile("clips/beat3_vendor_teach_rerun.mp4")}
-          trimBefore={54 * fps}
-          playbackRate={0.72}
+          trimBefore={46 * fps}
+          playbackRate={0.55}
           objectFit="contain"
           style={{ width: "100%", height: "100%" }}
         />
