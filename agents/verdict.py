@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Iterable
 
 from agents.llm import GroqJsonClient
@@ -133,6 +134,60 @@ def run_challenger_step(
     )
 
 
+_QUERY_STOPWORDS = frozenset({
+    "can", "could", "should", "would", "will", "does", "did", "is", "are", "was", "were",
+    "have", "has", "had", "may", "might", "must", "remove", "delete", "drop", "disable",
+    "turn", "off", "the", "this", "that", "these", "those", "for", "from", "with", "about",
+    "before", "after", "during", "into", "onto", "rule", "rules", "policy", "check", "why",
+    "what", "when", "where", "who", "how", "one", "two", "vendor", "client", "company",
+    "team", "still", "hold", "holds", "here", "there", "our", "your", "their", "and", "not",
+    "only", "any", "all", "required", "require", "requirement",
+})
+
+
+def _token_matches_corpus(token: str, corpus: str) -> bool:
+    low = token.lower()
+    if low in corpus:
+        return True
+    if len(low) >= 5 and low[:5] in corpus:
+        return True
+    if low.endswith("s") and len(low) >= 4 and low[:-1] in corpus:
+        return True
+    return False
+
+
+def _evidence_matches_question(query: str, cited_memories: list[MemoryRecord]) -> bool:
+    """Deterministic check that cited evidence actually mentions entities from the question."""
+    raw_tokens = re.findall(r"[A-Za-z0-9]+", query or "")
+    entities: list[str] = []
+    proper_entities: list[str] = []
+    for idx, tok in enumerate(raw_tokens):
+        low = tok.lower()
+        if low in _QUERY_STOPWORDS:
+            continue
+        if len(low) < 3 and not low.isdigit():
+            continue
+        if low not in entities:
+            entities.append(low)
+        if idx > 0 and tok[0].isupper() and low not in proper_entities:
+            proper_entities.append(low)
+
+    if not entities or not cited_memories:
+        return False
+
+    corpus = " ".join(
+        f"{m.text} {m.source_text} {m.source_id or ''} {m.author or ''}".lower()
+        for m in cited_memories
+    )
+
+    if proper_entities and not any(_token_matches_corpus(p, corpus) for p in proper_entities):
+        return False
+
+    matched = [e for e in entities if _token_matches_corpus(e, corpus)]
+    needed = 1 if len(entities) <= 2 else min(2, len(entities))
+    return len(matched) >= needed
+
+
 def _filter_valid_ids(ids: list[str], valid_ids: set[str], rejected: list[str]) -> list[str]:
     clean: list[str] = []
     seen: set[str] = set()
@@ -257,6 +312,23 @@ def enforce_verdict_rules(
         )
 
     proposed = challenger.proposed_verdict
+    cited_for_gate = [memories_by_id[mid] for mid in (reason_ids + expiry_ids) if mid in memories_by_id]
+    if proposed in (Verdict.KEEP, Verdict.SAFE_TO_REMOVE) and cited_for_gate:
+        if not _evidence_matches_question(bundle.query, cited_for_gate):
+            guardrail_notes.append(
+                "Relevance gate: recalled records do not mention the rule or entities in the question."
+            )
+            return VerifiedVerdict(
+                verdict=Verdict.ASK_SOMEONE,
+                reason_memory_ids=[],
+                expiry_memory_ids=[],
+                valid_claims=valid_claims,
+                rejected_invented_ids=rejected_ids,
+                what_was_found="Recalled records did not clearly match the rule or entities asked about.",
+                what_is_missing=challenger.missing_info or ["Record directly naming this rule or entity"],
+                who_to_ask=challenger.who_to_ask or ["Operations lead or rule owner"],
+                guardrail_notes=guardrail_notes,
+            )
 
     if proposed == Verdict.SAFE_TO_REMOVE:
         if not reason_ids or not expiry_ids:
