@@ -569,6 +569,7 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  height: 100%;
   background: none;
   border: none;
   padding: 0;
@@ -581,11 +582,13 @@ a:focus-visible {
   height: 22px;
   background: var(--cord);
   margin-left: 24px;
+  flex-shrink: 0;
 }
 
 .sample-tag {
   width: 100%;
-  min-height: 124px;
+  flex: 1;
+  min-height: 132px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1668,10 +1671,14 @@ a:focus-visible {
   flex-wrap: wrap;
 }
 
-.field {
+.form-row > .field {
   flex: 1 1 180px;
+}
+
+.field {
+  width: 100%;
   min-height: 44px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-strong);

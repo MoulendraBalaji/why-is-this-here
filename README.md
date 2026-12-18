@@ -41,6 +41,15 @@ flowchart LR
 - `data/` — Synthetic Tiffinly 40-record dataset and idempotent `seed` / `reset` CLI (`data/tiffinly_seed.py`).
 - `web/` — React + Vite + plain CSS inspection-tag UI.
 - `tests/` — Verdict rule, API, Band stall, teaching-path, and failure-matrix tests.
+- `docs/screenshots/` — UI captures across desktop (`1440px`), tablet (`1024px`), and mobile (`390px`) for all key states.
+
+## Interface Captures
+
+- Home screen (`1440px` / `1024px` / `390px`): [`home-1440.png`](docs/screenshots/home-1440.png), [`home-1024.png`](docs/screenshots/home-1024.png), [`home-390.png`](docs/screenshots/home-390.png)
+- Verdict **Keep** with side-by-side no-memory comparison & expanded source: [`keep-1440.png`](docs/screenshots/keep-1440.png), [`keep-1024.png`](docs/screenshots/keep-1024.png), [`keep-390.png`](docs/screenshots/keep-390.png)
+- Verdict **Safe to remove** with frayed cord: [`remove-1440.png`](docs/screenshots/remove-1440.png), [`remove-390.png`](docs/screenshots/remove-390.png)
+- Verdict **Ask someone** & live learning moment: [`ask-1440.png`](docs/screenshots/ask-1440.png), [`ask-390.png`](docs/screenshots/ask-390.png), [`taught-1440.png`](docs/screenshots/taught-1440.png)
+- Failure & recovery states: [`stalled-1440.png`](docs/screenshots/stalled-1440.png), [`error-1440.png`](docs/screenshots/error-1440.png), [`offline-1440.png`](docs/screenshots/offline-1440.png)
 
 ## Local Setup
 

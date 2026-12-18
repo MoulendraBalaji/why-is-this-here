@@ -855,7 +855,7 @@ export default function App() {
 
                           <div
                             className={`source-drawer-wrap ${expanded ? 'is-open' : ''}`}
-                            inert={expanded ? undefined : ''}
+                            inert={!expanded}
                           >
                             <div className="source-drawer-inner">
                               <div
