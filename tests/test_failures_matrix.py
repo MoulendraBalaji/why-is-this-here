@@ -91,21 +91,80 @@ def test_band_websocket_stall_identifies_stalled_agent(monkeypatch) -> None:
     monkeypatch.setattr("agents.band_agents.time.sleep", lambda _: None)
 
     try:
-        coord._await_websocket_turns(room_id="room-1", room_url="https://app.band.ai/chats/room-1")
+        coord._await_websocket_turns(room_id="room-1", room_url="https://app.band.ai/chats/room-1", run_id="run-1")
         assert False, "Expected BandStallError"
     except BandStallError as exc:
         assert exc.stalled_step == "Historian"
 
     # Case 2: Historian replied, Challenger silent -> stalls at Challenger
     hist_msg = SimpleNamespace(
-        content='Historian replied\n\n[WHY_JSON]{"stage":"historian","data":{"question":"q"}}[/WHY_JSON]'
+        content='Historian replied\n\n[WHY_JSON]{"stage":"historian","run_id":"run-1","data":{"question":"q"}}[/WHY_JSON]'
     )
     fake_rc.agent_api_messages.list_agent_messages.return_value = SimpleNamespace(data=[hist_msg])
     try:
-        coord._await_websocket_turns(room_id="room-2", room_url="https://app.band.ai/chats/room-2")
+        coord._await_websocket_turns(room_id="room-2", room_url="https://app.band.ai/chats/room-2", run_id="run-1")
         assert False, "Expected BandStallError"
     except BandStallError as exc:
         assert exc.stalled_step == "Challenger"
+
+
+def test_band_retry_ignores_stale_run_id_and_backs_off(monkeypatch) -> None:
+    cfg = BandTeamConfig(
+        intake=BandIdentity(role="intake", agent_id="id-in", api_key="k-in"),
+        historian=BandIdentity(role="historian", agent_id="id-hi", api_key="k-hi"),
+        challenger=BandIdentity(role="challenger", agent_id="id-ch", api_key="k-ch"),
+    )
+    coord = BandRoomCoordinator(team_config=cfg, memory_store=MagicMock(), llm=MagicMock(), timeout_seconds=10.0)
+
+    stale_hist = SimpleNamespace(
+        id="m-old-1",
+        sender_id="id-hi",
+        inserted_at="2026-01-01T00:00:00Z",
+        content='Old hist\n\n[WHY_JSON]{"stage":"historian","run_id":"run-old","data":{"marker":"stale"}}[/WHY_JSON]',
+    )
+    stale_chal = SimpleNamespace(
+        id="m-old-2",
+        sender_id="id-ch",
+        inserted_at="2026-01-01T00:00:01Z",
+        content='Old chal\n\n[WHY_JSON]{"stage":"challenger","run_id":"run-old","data":{"marker":"stale"}}[/WHY_JSON]',
+    )
+    fresh_hist = SimpleNamespace(
+        id="m-new-1",
+        sender_id="id-hi",
+        inserted_at="2026-01-01T00:01:00Z",
+        content='New hist\n\n[WHY_JSON]{"stage":"historian","run_id":"run-new","data":{"marker":"fresh"}}[/WHY_JSON]',
+    )
+    fresh_chal = SimpleNamespace(
+        id="m-new-2",
+        sender_id="id-ch",
+        inserted_at="2026-01-01T00:01:01Z",
+        content='New chal\n\n[WHY_JSON]{"stage":"challenger","run_id":"run-new","data":{"marker":"fresh"}}[/WHY_JSON]',
+    )
+
+    poll_calls = {"count": 0}
+    sleeps: list[float] = []
+
+    class FakeMessages:
+        def list_agent_messages(self, room_id: str, page_size: int = 50):
+            poll_calls["count"] += 1
+            # First two poll cycles (challenger + intake = 2 calls) only contain stale run-old messages
+            if poll_calls["count"] <= 2:
+                return SimpleNamespace(data=[stale_hist, stale_chal])
+            return SimpleNamespace(data=[stale_hist, stale_chal, fresh_hist, fresh_chal])
+
+    fake_rc = SimpleNamespace(agent_api_messages=FakeMessages())
+    monkeypatch.setattr(coord, "_rest", lambda _key: fake_rc)
+    monkeypatch.setattr("agents.band_agents.time.sleep", lambda s: sleeps.append(s))
+
+    result = coord._await_websocket_turns(
+        room_id="room-retry",
+        room_url="https://app.band.ai/chats/room-retry",
+        run_id="run-new",
+    )
+    assert result["historian_payload"]["marker"] == "fresh"
+    assert result["challenger_payload"]["marker"] == "fresh"
+    assert len(sleeps) >= 1
+    assert sleeps[0] == 0.8
 
 
 def test_vague_rule_returns_closest_suggestions(tmp_path: Path) -> None:

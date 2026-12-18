@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from typing import Any
 
 from band import Agent, PlatformMessage
@@ -41,8 +42,17 @@ class BandStallError(RuntimeError):
         self.room_id = room_id
 
 
-def _encode_room_message(plain_text: str, tag: str, payload: dict[str, Any]) -> str:
-    compact = json.dumps({"stage": tag, "data": payload}, ensure_ascii=False, separators=(",", ":"))
+def _encode_room_message(
+    plain_text: str,
+    tag: str,
+    payload: dict[str, Any],
+    *,
+    run_id: str | None = None,
+) -> str:
+    envelope: dict[str, Any] = {"stage": tag, "data": payload}
+    if run_id:
+        envelope["run_id"] = run_id
+    compact = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
     return f"{plain_text}\n\n[WHY_JSON]{compact}[/WHY_JSON]"
 
 
@@ -232,8 +242,14 @@ class HistorianAdapter(SimpleAdapter[Any]):
         is_session_bootstrap: bool,
         room_id: str,
     ) -> None:
+        incoming = extract_wire_payload(msg.content) or {}
+        run_id = incoming.get("run_id") or (
+            incoming.get("data", {}).get("run_id")
+            if isinstance(incoming.get("data"), dict)
+            else None
+        )
         question = _extract_question_from_intake(msg.content)
-        logger.info("[Historian] room=%s processing question=%r", room_id, question)
+        logger.info("[Historian] room=%s run_id=%s processing question=%r", room_id, run_id, question)
         payload = await asyncio.to_thread(
             run_historian_payload,
             question=question,
@@ -245,6 +261,7 @@ class HistorianAdapter(SimpleAdapter[Any]):
             f"{plain}\n\n@{self.challenger_label} please test whether this reason still holds.",
             "historian",
             payload,
+            run_id=run_id,
         )
         await tools.send_message(content=body, mentions=[self.challenger_id])
 
@@ -276,6 +293,7 @@ class ChallengerAdapter(SimpleAdapter[Any]):
         room_id: str,
     ) -> None:
         wire = extract_wire_payload(msg.content)
+        run_id = wire.get("run_id") if isinstance(wire, dict) else None
         if not wire or wire.get("stage") != "historian":
             logger.warning("[Challenger] room=%s received message without historian payload", room_id)
             verified = VerifiedVerdict(
@@ -296,7 +314,12 @@ class ChallengerAdapter(SimpleAdapter[Any]):
             result_payload["historian_payload"] = historian_payload
 
         plain = format_challenger_plain(result_payload)
-        body = _encode_room_message(f"@{self.intake_label} {plain}", "challenger", result_payload)
+        body = _encode_room_message(
+            f"@{self.intake_label} {plain}",
+            "challenger",
+            result_payload,
+            run_id=run_id,
+        )
         await tools.send_message(content=body, mentions=[self.intake_id])
 
 
@@ -320,7 +343,8 @@ class BandRoomCoordinator:
     def _rest(self, api_key: str) -> RestClient:
         return RestClient(base_url=self.config.rest_url, api_key=api_key)
 
-    def create_case_room(self, question: str) -> dict[str, str]:
+    def create_case_room(self, question: str, *, run_id: str | None = None) -> dict[str, str]:
+        attempt_id = run_id or uuid.uuid4().hex[:12]
         intake_rc = self._rest(self.config.intake.api_key)
         me = intake_rc.agent_api_identity.get_agent_me().data
         room = intake_rc.agent_api_chats.create_agent_chat(chat=ChatRoomRequest()).data
@@ -339,7 +363,8 @@ class BandRoomCoordinator:
         intake_prompt = _encode_room_message(
             f"@Historian New case opened: \"{question}\"\nPlease recall the history and reasons for this rule.",
             "intake",
-            {"question": question},
+            {"question": question, "run_id": attempt_id},
+            run_id=attempt_id,
         )
         intake_rc.agent_api_messages.create_agent_chat_message(
             room_id,
@@ -351,9 +376,11 @@ class BandRoomCoordinator:
         return {
             "room_id": room_id,
             "room_url": f"{self.config.rest_url.rstrip('/')}/chats/{room_id}",
+            "run_id": attempt_id,
         }
 
     def run_case_in_room(self, question: str, *, existing_room_id: str | None = None) -> dict[str, Any]:
+        run_id = uuid.uuid4().hex[:12]
         if existing_room_id:
             room_id = existing_room_id
             room_url = f"{self.config.rest_url.rstrip('/')}/chats/{room_id}"
@@ -364,21 +391,34 @@ class BandRoomCoordinator:
                     content=_encode_room_message(
                         f"@Historian Retrying case: \"{question}\"",
                         "intake",
-                        {"question": question},
+                        {"question": question, "run_id": run_id},
+                        run_id=run_id,
                     ),
                     mentions=[ChatMessageRequestMentionsItem(id=self.config.historian.agent_id)],
                 ),
             )
         else:
-            created = self.create_case_room(question)
+            created = self.create_case_room(question, run_id=run_id)
             room_id = created["room_id"]
             room_url = created["room_url"]
 
         if self.dispatch_mode == "serverless":
-            return self._drive_serverless_turns(room_id=room_id, room_url=room_url, question=question)
-        return self._await_websocket_turns(room_id=room_id, room_url=room_url)
+            return self._drive_serverless_turns(
+                room_id=room_id,
+                room_url=room_url,
+                question=question,
+                run_id=run_id,
+            )
+        return self._await_websocket_turns(room_id=room_id, room_url=room_url, run_id=run_id)
 
-    def _drive_serverless_turns(self, *, room_id: str, room_url: str, question: str) -> dict[str, Any]:
+    def _drive_serverless_turns(
+        self,
+        *,
+        room_id: str,
+        room_url: str,
+        question: str,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
         """Execute Historian and Challenger turns via their distinct Band credentials when no WS worker runs."""
         historian_rc = self._rest(self.config.historian.api_key)
         challenger_rc = self._rest(self.config.challenger.api_key)
@@ -396,6 +436,7 @@ class BandRoomCoordinator:
                     f"{hist_plain}\n\n@Challenger please test whether this reason still holds.",
                     "historian",
                     hist_payload,
+                    run_id=run_id,
                 ),
                 mentions=[ChatMessageRequestMentionsItem(id=self.config.challenger.agent_id)],
             ),
@@ -406,7 +447,12 @@ class BandRoomCoordinator:
         challenger_rc.agent_api_messages.create_agent_chat_message(
             room_id,
             message=ChatMessageRequest(
-                content=_encode_room_message(f"@Intake {chal_plain}", "challenger", chal_payload),
+                content=_encode_room_message(
+                    f"@Intake {chal_plain}",
+                    "challenger",
+                    chal_payload,
+                    run_id=run_id,
+                ),
                 mentions=[ChatMessageRequestMentionsItem(id=self.config.intake.agent_id)],
             ),
         )
@@ -420,24 +466,31 @@ class BandRoomCoordinator:
             "transcript": transcript,
         }
 
-    def _await_websocket_turns(self, *, room_id: str, room_url: str) -> dict[str, Any]:
+    def _await_websocket_turns(
+        self,
+        *,
+        room_id: str,
+        room_url: str,
+        run_id: str,
+    ) -> dict[str, Any]:
         intake_rc = self._rest(self.config.intake.api_key)
         challenger_rc = self._rest(self.config.challenger.api_key)
         deadline = time.monotonic() + self.timeout_seconds
         hist_payload: dict[str, Any] | None = None
         chal_payload: dict[str, Any] | None = None
+        poll_interval = 0.8
 
         while time.monotonic() < deadline:
             # Challenger sees messages mentioning @Challenger (from Historian)
             for m in challenger_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
                 wire = extract_wire_payload(getattr(m, "content", "") or "")
-                if wire and wire.get("stage") == "historian":
+                if wire and wire.get("stage") == "historian" and wire.get("run_id") == run_id:
                     hist_payload = wire.get("data")
 
             # Intake sees messages mentioning @Intake (from Challenger)
             for m in intake_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
                 wire = extract_wire_payload(getattr(m, "content", "") or "")
-                if wire and wire.get("stage") == "challenger":
+                if wire and wire.get("stage") == "challenger" and wire.get("run_id") == run_id:
                     chal_data = wire.get("data") or {}
                     if hist_payload is None and isinstance(chal_data.get("historian_payload"), dict):
                         hist_payload = chal_data["historian_payload"]
@@ -451,7 +504,8 @@ class BandRoomCoordinator:
                     "challenger_payload": chal_payload,
                     "transcript": self.fetch_room_transcript(room_id),
                 }
-            time.sleep(0.8)
+            time.sleep(poll_interval)
+            poll_interval = min(poll_interval * 1.35, 3.0)
 
         stalled_step = "Historian" if hist_payload is None else "Challenger"
         raise BandStallError(
