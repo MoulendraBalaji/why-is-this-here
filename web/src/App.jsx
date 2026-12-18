@@ -101,8 +101,13 @@ export default function App() {
         : `req_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 
     try {
-      const result = await api.submitCase(q, reqId, compareMemoryOff);
+      let result = await api.submitCase(q, reqId, compareMemoryOff);
       setActiveCase(result);
+      while (result && result.status === 'running') {
+        await new Promise((r) => setTimeout(r, 600));
+        result = await api.getCase(result.id);
+        setActiveCase(result);
+      }
     } catch (err) {
       setErrorMsg(err.message || 'Could not inspect this rule. Please retry.');
     } finally {

@@ -9,6 +9,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from band import Agent, PlatformMessage
@@ -379,7 +380,13 @@ class BandRoomCoordinator:
             "run_id": attempt_id,
         }
 
-    def run_case_in_room(self, question: str, *, existing_room_id: str | None = None) -> dict[str, Any]:
+    def run_case_in_room(
+        self,
+        question: str,
+        *,
+        existing_room_id: str | None = None,
+        on_stage: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         run_id = uuid.uuid4().hex[:12]
         if existing_room_id:
             room_id = existing_room_id
@@ -402,14 +409,23 @@ class BandRoomCoordinator:
             room_id = created["room_id"]
             room_url = created["room_url"]
 
+        if on_stage:
+            on_stage("recalling")
+
         if self.dispatch_mode == "serverless":
             return self._drive_serverless_turns(
                 room_id=room_id,
                 room_url=room_url,
                 question=question,
                 run_id=run_id,
+                on_stage=on_stage,
             )
-        return self._await_websocket_turns(room_id=room_id, room_url=room_url, run_id=run_id)
+        return self._await_websocket_turns(
+            room_id=room_id,
+            room_url=room_url,
+            run_id=run_id,
+            on_stage=on_stage,
+        )
 
     def _drive_serverless_turns(
         self,
@@ -418,6 +434,7 @@ class BandRoomCoordinator:
         room_url: str,
         question: str,
         run_id: str | None = None,
+        on_stage: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Execute Historian and Challenger turns via their distinct Band credentials when no WS worker runs."""
         historian_rc = self._rest(self.config.historian.api_key)
@@ -441,6 +458,8 @@ class BandRoomCoordinator:
                 mentions=[ChatMessageRequestMentionsItem(id=self.config.challenger.agent_id)],
             ),
         )
+        if on_stage:
+            on_stage("challenging")
 
         chal_payload = run_challenger_payload(historian_payload=hist_payload, llm=self.llm)
         chal_plain = format_challenger_plain(chal_payload)
@@ -458,6 +477,8 @@ class BandRoomCoordinator:
         )
 
         transcript = self.fetch_room_transcript(room_id)
+        if on_stage:
+            on_stage("done")
         return {
             "room_id": room_id,
             "room_url": room_url,
@@ -472,12 +493,14 @@ class BandRoomCoordinator:
         room_id: str,
         room_url: str,
         run_id: str,
+        on_stage: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         intake_rc = self._rest(self.config.intake.api_key)
         challenger_rc = self._rest(self.config.challenger.api_key)
         deadline = time.monotonic() + self.timeout_seconds
         hist_payload: dict[str, Any] | None = None
         chal_payload: dict[str, Any] | None = None
+        challenging_emitted = False
         poll_interval = 0.8
 
         while time.monotonic() < deadline:
@@ -486,6 +509,9 @@ class BandRoomCoordinator:
                 wire = extract_wire_payload(getattr(m, "content", "") or "")
                 if wire and wire.get("stage") == "historian" and wire.get("run_id") == run_id:
                     hist_payload = wire.get("data")
+                    if not challenging_emitted and on_stage:
+                        on_stage("challenging")
+                        challenging_emitted = True
 
             # Intake sees messages mentioning @Intake (from Challenger)
             for m in intake_rc.agent_api_messages.list_agent_messages(room_id, page_size=50).data:
@@ -497,6 +523,8 @@ class BandRoomCoordinator:
                     chal_payload = chal_data
 
             if hist_payload is not None and chal_payload is not None:
+                if on_stage:
+                    on_stage("done")
                 return {
                     "room_id": room_id,
                     "room_url": room_url,

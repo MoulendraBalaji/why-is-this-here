@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -111,9 +113,13 @@ class CaseService:
         question: str,
         client_request_id: str | None = None,
         include_no_memory: bool = False,
+        run_in_background: bool = False,
+        on_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         cleaned = question.strip()
         if not cleaned:
+            if on_finish:
+                on_finish()
             raise ValueError("Question cannot be empty.")
 
         if client_request_id:
@@ -124,6 +130,8 @@ class CaseService:
                     client_request_id,
                     existing["id"],
                 )
+                if on_finish:
+                    on_finish()
                 return existing
 
         case_id = f"case_{uuid.uuid4().hex[:12]}"
@@ -135,14 +143,37 @@ class CaseService:
         if not reserved and client_request_id:
             existing = self.db.get_case_by_request_id(client_request_id)
             if existing is not None:
+                if on_finish:
+                    on_finish()
                 return existing
 
-        return self._execute_case(
-            case_id=case_id,
-            question=cleaned,
-            existing_room_id=None,
-            include_no_memory=include_no_memory,
-        )
+        if run_in_background:
+            def _worker() -> None:
+                try:
+                    self._execute_case(
+                        case_id=case_id,
+                        question=cleaned,
+                        existing_room_id=None,
+                        include_no_memory=include_no_memory,
+                    )
+                finally:
+                    if on_finish:
+                        on_finish()
+
+            t = threading.Thread(target=_worker, name=f"case-{case_id}", daemon=True)
+            t.start()
+            return self.db.get_case(case_id)  # type: ignore[return-value]
+
+        try:
+            return self._execute_case(
+                case_id=case_id,
+                question=cleaned,
+                existing_room_id=None,
+                include_no_memory=include_no_memory,
+            )
+        finally:
+            if on_finish:
+                on_finish()
 
     def retry_case(self, case_id: str) -> dict[str, Any]:
         existing = self.db.get_case(case_id)
@@ -166,7 +197,11 @@ class CaseService:
         t0 = time.monotonic()
         try:
             coordinator = self._get_coordinator()
-            room_res = coordinator.run_case_in_room(question, existing_room_id=existing_room_id)
+            room_res = coordinator.run_case_in_room(
+                question,
+                existing_room_id=existing_room_id,
+                on_stage=lambda s: self.db.update_case_stage(case_id, s),
+            )
             bundle = RecallBundle.model_validate(room_res["historian_payload"]["bundle"])
             verified = VerifiedVerdict.model_validate(room_res["challenger_payload"]["verified"])
             knots = _build_timeline_knots(bundle, verified)

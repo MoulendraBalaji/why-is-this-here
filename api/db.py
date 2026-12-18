@@ -58,6 +58,7 @@ class AppDatabase:
                     client_request_id TEXT UNIQUE,
                     question TEXT NOT NULL,
                     status TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'room_opened',
                     stalled_step TEXT,
                     error_message TEXT,
                     room_id TEXT,
@@ -93,6 +94,8 @@ class AppDatabase:
                 conn.execute("ALTER TABLE cases ADD COLUMN machine_verdict TEXT")
             if "final_verdict" not in cols:
                 conn.execute("ALTER TABLE cases ADD COLUMN final_verdict TEXT")
+            if "stage" not in cols:
+                conn.execute("ALTER TABLE cases ADD COLUMN stage TEXT NOT NULL DEFAULT 'room_opened'")
             now = _utc_now()
             for rule in SAMPLE_RULES:
                 conn.execute(
@@ -186,8 +189,8 @@ class AppDatabase:
                 conn.execute(
                     """
                     INSERT INTO cases (
-                        id, client_request_id, question, status, payload_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, 'running', '{}', ?, ?)
+                        id, client_request_id, question, status, stage, payload_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'running', 'room_opened', '{}', ?, ?)
                     """,
                     (case_id, client_request_id, question, now, now),
                 )
@@ -195,12 +198,20 @@ class AppDatabase:
             except sqlite3.IntegrityError:
                 return False
 
+    def update_case_stage(self, case_id: str, stage: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE cases SET stage = ?, updated_at = ? WHERE id = ?",
+                (stage, _utc_now(), case_id),
+            )
+
     def save_case_result(
         self,
         *,
         case_id: str,
         status: str,
         payload: dict[str, Any],
+        stage: str | None = None,
         room_id: str | None = None,
         room_url: str | None = None,
         verdict: str | None = None,
@@ -211,11 +222,13 @@ class AppDatabase:
         no_memory_answer: str | None = None,
     ) -> None:
         now = _utc_now()
+        resolved_stage = stage or ("done" if status == "completed" else "room_opened")
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE cases
                 SET status = ?,
+                    stage = COALESCE(?, stage),
                     stalled_step = ?,
                     error_message = ?,
                     room_id = COALESCE(?, room_id),
@@ -230,6 +243,7 @@ class AppDatabase:
                 """,
                 (
                     status,
+                    resolved_stage if stage is not None or status == "completed" else None,
                     stalled_step,
                     error_message,
                     room_id,

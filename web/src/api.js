@@ -92,7 +92,9 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  getHealth: () => request('/api/health'),
   getRules: () => request('/api/rules'),
+  getCase: (caseId) => request(`/api/cases/${caseId}`),
   submitCase: (question, clientRequestId, includeNoMemory = false) =>
     request('/api/cases', {
       method: 'POST',

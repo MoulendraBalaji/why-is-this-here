@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -20,6 +21,19 @@ def _make_test_client(tmp_path: Path, coordinator: MagicMock, memory_store: Magi
     api_main._service = svc
     api_main._rate_limiter = api_main.ClientRateLimiter(max_requests=20, window_seconds=60.0)
     return TestClient(api_main.app)
+
+
+def _submit_and_wait(client: TestClient, payload: dict) -> dict:
+    resp = client.post("/api/cases", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    deadline = time.monotonic() + 3.0
+    while data["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        poll = client.get(f"/api/cases/{data['id']}")
+        assert poll.status_code == 200
+        data = poll.json()
+    return data
 
 
 def test_duplicate_submit_and_decision_dedup(tmp_path: Path) -> None:
@@ -61,14 +75,12 @@ def test_duplicate_submit_and_decision_dedup(tmp_path: Path) -> None:
     client = _make_test_client(tmp_path, coordinator, memory_store, llm)
 
     # Double submit with same client_request_id
-    r1 = client.post("/api/cases", json={"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
-    r2 = client.post("/api/cases", json={"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
-    assert r1.status_code == 200
-    assert r2.status_code == 200
-    assert r1.json()["id"] == r2.json()["id"]
+    c1 = _submit_and_wait(client, {"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
+    c2 = _submit_and_wait(client, {"question": "Can I remove 30s delay?", "client_request_id": "req-abc"})
+    assert c1["id"] == c2["id"]
     assert coordinator.run_case_in_room.call_count == 1
 
-    case_id = r1.json()["id"]
+    case_id = c1["id"]
 
     # Double click on Approve -> only 1 retain
     d1 = client.post(
@@ -124,9 +136,7 @@ def test_band_stall_shows_stalled_step_and_allows_retry(tmp_path: Path) -> None:
     ]
 
     client = _make_test_client(tmp_path, coordinator, MagicMock(), MagicMock())
-    res = client.post("/api/cases", json={"question": "Can I remove Friday rule?"})
-    assert res.status_code == 200
-    body = res.json()
+    body = _submit_and_wait(client, {"question": "Can I remove Friday rule?"})
     assert body["status"] == "stalled"
     assert body["stalled_step"] == "Challenger"
     assert body["verdict"] == "Ask someone"
@@ -198,11 +208,11 @@ def test_teaching_path_retains_and_reruns(tmp_path: Path, monkeypatch) -> None:
     ]
     client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
 
-    first = client.post("/api/cases", json={"question": "Can I remove second approval for Annapurna Dairy?"})
-    assert first.json()["verdict"] == "Ask someone"
+    first = _submit_and_wait(client, {"question": "Can I remove second approval for Annapurna Dairy?"})
+    assert first["verdict"] == "Ask someone"
 
     taught = client.post(
-        f"/api/cases/{first.json()['id']}/teach",
+        f"/api/cases/{first['id']}/teach",
         json={
             "actor_name": "Priya Nair",
             "source_id": "DEC-201",
@@ -246,9 +256,9 @@ def test_teaching_path_returns_saved_still_indexing_on_timeout(tmp_path: Path, m
     memory_store.recall_evidence.return_value = empty_bundle
     client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
 
-    first = client.post("/api/cases", json={"question": "Can I remove second approval for Annapurna Dairy?"})
+    first = _submit_and_wait(client, {"question": "Can I remove second approval for Annapurna Dairy?"})
     taught = client.post(
-        f"/api/cases/{first.json()['id']}/teach",
+        f"/api/cases/{first['id']}/teach",
         json={
             "actor_name": "Priya Nair",
             "reason_text": "Requires 2nd finance sign-off for dairy invoices above ₹50,000.",
@@ -336,7 +346,7 @@ def test_decision_validation_and_machine_vs_final_verdict(tmp_path: Path) -> Non
     assert bad_non_completed.status_code == 400
 
     # 2. Completed case: override does NOT overwrite machine_verdict; subsequent approve uses machine_verdict
-    created = client.post("/api/cases", json={"question": "Can I remove 30s delay?"}).json()
+    created = _submit_and_wait(client, {"question": "Can I remove 30s delay?"})
     cid = created["id"]
     assert created["machine_verdict"] == "Keep"
 
@@ -393,9 +403,7 @@ def test_internal_error_is_sanitised_and_redacted(tmp_path: Path) -> None:
     coordinator = MagicMock()
     coordinator.run_case_in_room.side_effect = RuntimeError("db crash with gsk_leaked_key_999999")
     client = _make_test_client(tmp_path, coordinator, MagicMock(), MagicMock())
-    resp = client.post("/api/cases", json={"question": "Can I remove 30s delay?"})
-    assert resp.status_code == 200
-    body = resp.json()
+    body = _submit_and_wait(client, {"question": "Can I remove 30s delay?"})
     assert body["status"] == "error"
     assert body["verdict"] == "Ask someone"
     assert "gsk_leaked_key" not in body["error_message"]
@@ -443,3 +451,66 @@ def test_rate_limiter_active_guard_and_cors_config(tmp_path: Path, monkeypatch) 
         assert False, "Expected 429 rate limit"
     except api_main.HTTPException as exc:
         assert exc.status_code == 429
+
+
+def test_async_background_case_stages_and_serverless_sync_mode(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    mem = MemoryRecord(
+        id="mem-dec-019",
+        text="30s retry delay prevents double charges.",
+        source_text="INC-204",
+        context="decision note",
+        occurred_at="2025-02-15T16:30:00Z",
+        source_id="DEC-019",
+        author="Priya Nair",
+        score=0.98,
+    )
+    bundle = RecallBundle(query="30s delay", memories=[mem])
+    verified = VerifiedVerdict(verdict=Verdict.KEEP, reason_memory_ids=["mem-dec-019"], what_was_found="Keep.")
+
+    gate = threading.Event()
+    stages_seen: list[str] = []
+
+    def slow_room(question: str, *, existing_room_id=None, on_stage=None):
+        if on_stage:
+            on_stage("recalling")
+        gate.wait(timeout=2.0)
+        if on_stage:
+            on_stage("challenging")
+        return {
+            "room_id": "room-stage",
+            "room_url": "https://app.band.ai/chats/room-stage",
+            "historian_payload": {"bundle": bundle.model_dump(mode="json"), "historian": None},
+            "challenger_payload": {"challenger": None, "verified": verified.model_dump(mode="json")},
+            "transcript": [],
+        }
+
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.side_effect = slow_room
+    client = _make_test_client(tmp_path, coordinator, MagicMock(), MagicMock())
+
+    monkeypatch.delenv("VERCEL", raising=False)
+    res = client.post("/api/cases", json={"question": "Can I remove 30s delay?"})
+    assert res.status_code == 200
+    initial = res.json()
+    assert initial["status"] == "running"
+    assert initial["stage"] in ("room_opened", "recalling")
+
+    gate.set()
+    deadline = time.monotonic() + 3.0
+    polled = initial
+    while polled["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        polled = client.get(f"/api/cases/{initial['id']}").json()
+        stages_seen.append(polled["stage"])
+
+    assert polled["status"] == "completed"
+    assert polled["stage"] == "done"
+
+    # With VERCEL=1, POST /api/cases executes synchronously
+    monkeypatch.setenv("VERCEL", "1")
+    sync_res = client.post("/api/cases", json={"question": "Can I remove 30s delay?"})
+    assert sync_res.status_code == 200
+    assert sync_res.json()["status"] == "completed"
+    assert sync_res.json()["stage"] == "done"

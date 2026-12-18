@@ -223,16 +223,21 @@ def create_case(request: Request, body: SubmitCaseRequest) -> dict:
 
     ckey = _client_key(request)
     _rate_limiter.acquire(ckey)
+    is_serverless = bool(os.environ.get("VERCEL"))
     try:
         return svc.submit_case(
             question=body.question,
             client_request_id=body.client_request_id,
             include_no_memory=body.include_no_memory,
+            run_in_background=not is_serverless,
+            on_finish=lambda: _rate_limiter.release(ckey),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
         _rate_limiter.release(ckey)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception:
+        _rate_limiter.release(ckey)
+        raise
 
 
 @app.get("/api/cases/{case_id}")
