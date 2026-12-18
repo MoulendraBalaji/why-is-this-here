@@ -1,29 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-
-function VerdictShape({ verdict }) {
-  if (verdict === 'Keep') {
-    return (
-      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-        <rect x="2" y="2" width="16" height="16" rx="2" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (verdict === 'Safe to remove') {
-    return (
-      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-        <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray="6 3" />
-        <path d="M6 10l3 3 5-6" fill="none" stroke="currentColor" strokeWidth="2.5" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <polygon points="10,2 18,10 10,18 2,10" fill="none" stroke="currentColor" strokeWidth="2.5" />
-      <circle cx="10" cy="10" r="2" fill="currentColor" />
-    </svg>
-  );
-}
+import {
+  AlertIcon,
+  ArrowLeftIcon,
+  RefreshIcon,
+  SearchIcon,
+  TagIcon,
+  VerdictShape,
+} from './icons.jsx';
 
 function verdictClass(verdict) {
   if (verdict === 'Keep') return 'verdict-keep';
@@ -40,6 +24,8 @@ export default function App() {
   const [rules, setRules] = useState([]);
   const [rulesError, setRulesError] = useState('');
   const [rulesLoading, setRulesLoading] = useState(true);
+  const [health, setHealth] = useState(null);
+  const [healthError, setHealthError] = useState(false);
   const [question, setQuestion] = useState('');
   const [activeCase, setActiveCase] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -64,6 +50,19 @@ export default function App() {
 
   const inFlightRef = useRef(false);
 
+  function loadHealth() {
+    api
+      .getHealth()
+      .then((res) => {
+        setHealth(res);
+        setHealthError(false);
+      })
+      .catch(() => {
+        setHealth(null);
+        setHealthError(true);
+      });
+  }
+
   function loadRules() {
     setRulesLoading(true);
     setRulesError('');
@@ -78,6 +77,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    loadHealth();
     loadRules();
   }, []);
 
@@ -198,36 +198,73 @@ export default function App() {
   const suggestions = activeCase?.payload?.suggestions || [];
   const frayIndex = knots.findIndex((k) => k.is_fray_point);
 
+  const bandMode = health?.band?.mode || health?.band_dispatch_mode || 'unknown';
+  const hindsightUp = Boolean(health?.hindsight?.ok);
+  const modelUp = Boolean(health?.model?.ok);
+  const bandUp = Boolean(health?.band?.ok);
+
   return (
     <div className="app-shell">
       <header className="top-bar">
         <div className="brand-block">
-          <h1 className="brand-title">Why Is This Here?</h1>
+          <div className="brand-title-row">
+            <span className="brand-emblem" aria-hidden="true">
+              <TagIcon size={17} />
+            </span>
+            <h1 className="brand-title">Why Is This Here?</h1>
+            <span className="dataset-badge">Synthetic data: Tiffinly</span>
+          </div>
           <p className="brand-pitch">It remembers why, and it notices when why has expired.</p>
         </div>
 
         <div className="top-controls">
+          <div
+            className="health-strip"
+            aria-label="Service connection status"
+            title={
+              health
+                ? `Hindsight ${health.hindsight?.status || 'down'} (${health.hindsight?.latency_ms ?? '-'} ms) · Model ${health.model?.name || ''} · Band mode: ${bandMode}`
+                : 'Checking backend services'
+            }
+          >
+            <span className="health-item">
+              <span className={`health-dot ${healthError ? 'is-down' : hindsightUp ? 'is-up' : 'is-warn'}`} aria-hidden="true" />
+              <span>Memory</span>
+            </span>
+            <span className="health-sep" aria-hidden="true">·</span>
+            <span className="health-item">
+              <span className={`health-dot ${healthError ? 'is-down' : modelUp ? 'is-up' : 'is-warn'}`} aria-hidden="true" />
+              <span>Model</span>
+            </span>
+            <span className="health-sep" aria-hidden="true">·</span>
+            <span className="health-item">
+              <span className={`health-dot ${healthError ? 'is-down' : bandUp ? 'is-up' : 'is-warn'}`} aria-hidden="true" />
+              <span>Band: {healthError ? 'offline' : bandMode}</span>
+            </span>
+          </div>
+
           <button
             type="button"
-            className="switch-pill"
+            className={`switch-pill ${compareMemoryOff ? 'is-active' : ''}`}
             aria-pressed={compareMemoryOff}
             onClick={handleToggleCompare}
           >
-            <span>Memory comparison:</span>
-            <span>{compareMemoryOff ? 'OFF vs ON' : 'ON only'}</span>
+            <span className="switch-dot" aria-hidden="true" />
+            <span>Compare without memory</span>
           </button>
 
           {activeCase && (
             <button
               type="button"
-              className="btn-link"
+              className="btn-ghost"
               onClick={() => {
                 setActiveCase(null);
                 setErrorMsg('');
                 setExpandedKnotId(null);
               }}
             >
-              Ask another rule
+              <ArrowLeftIcon size={16} />
+              <span>Ask another rule</span>
             </button>
           )}
         </div>
@@ -235,13 +272,19 @@ export default function App() {
 
       {errorMsg && (
         <div className="alert-box" role="alert" style={{ marginTop: '1rem' }}>
-          <strong>Action needed:</strong> {errorMsg}
+          <AlertIcon size={18} />
+          <div>{errorMsg}</div>
         </div>
       )}
 
       {!activeCase ? (
         <main className="screen-ask">
-          <h2 className="ask-heading">What are you about to remove?</h2>
+          <div className="ask-intro">
+            <h2 className="ask-heading">What are you about to remove?</h2>
+            <p className="ask-subtitle">
+              Ask before deleting an unfamiliar rule. Historian recalls dated Tiffinly records; Challenger tests if the reason still holds.
+            </p>
+          </div>
 
           <form
             className="ask-form"
@@ -250,7 +293,7 @@ export default function App() {
               inspectRule(question);
             }}
           >
-            <label htmlFor="rule-input" className="sr-only" style={{ position: 'absolute', left: '-9999px' }}>
+            <label htmlFor="rule-input" className="sr-only">
               Rule you are thinking of removing
             </label>
             <input
@@ -262,8 +305,9 @@ export default function App() {
               onChange={(e) => setQuestion(e.target.value)}
               disabled={loading}
             />
-            <button type="submit" className="btn-primary" disabled={loading || !question.trim()}>
-              {loading ? 'Checking memory...' : 'Inspect tag'}
+            <button type="submit" className={`btn-primary ${loading ? 'is-loading' : ''}`} disabled={loading || !question.trim()}>
+              {loading ? <span className="btn-spinner" aria-hidden="true" /> : <SearchIcon size={17} />}
+              <span>{loading ? 'Checking memory...' : 'Inspect tag'}</span>
             </button>
           </form>
 
@@ -274,13 +318,40 @@ export default function App() {
           )}
 
           <section className="rail-section" aria-label="Sample rules on inspection tags">
-            <p className="rail-label">Tiffinly sample tags (synthetic dataset)</p>
+            <div className="rail-header">
+              <p className="rail-label">Tiffinly rule tags</p>
+              <span className="rail-hint">Select a tag to inspect its history</span>
+            </div>
             {rulesError ? (
-              <div className="alert-box" role="alert">
-                <strong>Backend offline:</strong> {rulesError}{' '}
-                <button type="button" className="btn-secondary" onClick={loadRules} disabled={rulesLoading}>
-                  {rulesLoading ? 'Retrying...' : 'Retry'}
+              <div className="offline-card" role="alert">
+                <div className="offline-card-body">
+                  <AlertIcon size={20} />
+                  <div>
+                    <h3 className="offline-title">Backend offline</h3>
+                    <p className="offline-text">{rulesError}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    loadRules();
+                    loadHealth();
+                  }}
+                  disabled={rulesLoading}
+                >
+                  {rulesLoading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={16} />}
+                  <span>{rulesLoading ? 'Retrying...' : 'Retry connection'}</span>
                 </button>
+              </div>
+            ) : rulesLoading ? (
+              <div className="rail-bar" aria-hidden="true">
+                {[0, 1, 2].map((n) => (
+                  <div key={n} className="hanging-sample is-skeleton">
+                    <span className="sample-cord" />
+                    <span className="sample-tag-skeleton" />
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="rail-bar">
@@ -297,8 +368,10 @@ export default function App() {
                   >
                     <span className="sample-cord" aria-hidden="true" />
                     <span className="sample-tag">
-                      <span className="tag-grommet" aria-hidden="true" />
-                      <span className="sample-code">{rule.id}</span>
+                      <span className="sample-tag-top">
+                        <span className="tag-grommet" aria-hidden="true" />
+                        <span className="sample-code">{rule.id}</span>
+                      </span>
                       <span className="sample-title">{rule.title}</span>
                     </span>
                   </button>
