@@ -45,6 +45,29 @@ function FrayedCordSvg() {
   );
 }
 
+const REVIEWER_STORAGE_KEY = 'why_reviewer_name';
+
+function readStoredReviewer() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(REVIEWER_STORAGE_KEY) || '';
+    }
+  } catch {
+    // Storage disabled or restricted
+  }
+  return '';
+}
+
+function saveStoredReviewer(name) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(REVIEWER_STORAGE_KEY, name);
+    }
+  } catch {
+    // Storage disabled or restricted
+  }
+}
+
 function verdictClass(verdict) {
   if (verdict === 'Keep') return 'verdict-keep';
   if (verdict === 'Safe to remove') return 'verdict-remove';
@@ -67,20 +90,28 @@ export default function App() {
   const [compareMemoryOff, setCompareMemoryOff] = useState(false);
   const [comparingLoading, setComparingLoading] = useState(false);
 
+  // Shared reviewer identity (persisted safely in localStorage)
+  const [reviewerName, setReviewerName] = useState(readStoredReviewer);
+
   // Human decision state
-  const [actorName, setActorName] = useState('');
   const [decisionReason, setDecisionReason] = useState('');
   const [overrideVerdict, setOverrideVerdict] = useState('Keep');
+  const [overrideOpen, setOverrideOpen] = useState(false);
   const [decisionBusy, setDecisionBusy] = useState(false);
+  const [decisionSavedNote, setDecisionSavedNote] = useState('');
   const [correctingId, setCorrectingId] = useState(null);
 
   // Teaching path state
-  const [teachActor, setTeachActor] = useState('');
   const [teachReason, setTeachReason] = useState('');
   const [teachSourceId, setTeachSourceId] = useState('');
   const [teachBusy, setTeachBusy] = useState(false);
 
   const inFlightRef = useRef(false);
+
+  function updateReviewerName(val) {
+    setReviewerName(val);
+    saveStoredReviewer(val);
+  }
 
   function loadHealth() {
     api
@@ -130,6 +161,8 @@ export default function App() {
     setErrorMsg('');
     setExpandedKnotId(null);
     setCorrectingId(null);
+    setOverrideOpen(false);
+    setDecisionSavedNote('');
     const reqId =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
@@ -183,15 +216,16 @@ export default function App() {
 
   async function handleDecision(action) {
     if (!activeCase || decisionBusy) return;
-    if (!actorName.trim() || !decisionReason.trim()) {
-      setErrorMsg('Enter your name and a one-line reason before recording a decision.');
+    if (!reviewerName.trim() || !decisionReason.trim()) {
+      setErrorMsg('Enter your name in "Reviewing as" and a one-line reason before recording a decision.');
       return;
     }
     setDecisionBusy(true);
     setErrorMsg('');
+    setDecisionSavedNote('');
     try {
       const updated = await api.decideCase(activeCase.id, {
-        actor_name: actorName.trim(),
+        actor_name: reviewerName.trim(),
         action,
         reason: decisionReason.trim(),
         override_verdict: action === 'approve' ? null : overrideVerdict,
@@ -200,6 +234,8 @@ export default function App() {
       setActiveCase(updated);
       setDecisionReason('');
       setCorrectingId(null);
+      setOverrideOpen(false);
+      setDecisionSavedNote('Recorded in Hindsight');
     } catch (err) {
       setErrorMsg(err.message || 'Failed to record decision.');
     } finally {
@@ -210,15 +246,16 @@ export default function App() {
   async function handleTeach(e) {
     e.preventDefault();
     if (!activeCase || teachBusy) return;
-    if (!teachActor.trim() || !teachReason.trim()) {
-      setErrorMsg('Enter your name and the missing reason to teach Hindsight.');
+    if (!reviewerName.trim() || !teachReason.trim()) {
+      setErrorMsg('Enter your name in "Reviewing as" and the missing reason to teach Hindsight.');
       return;
     }
     setTeachBusy(true);
     setErrorMsg('');
+    setDecisionSavedNote('');
     try {
       const rerun = await api.teachCase(activeCase.id, {
-        actor_name: teachActor.trim(),
+        actor_name: reviewerName.trim(),
         reason_text: teachReason.trim(),
         source_id: teachSourceId.trim() || null,
       });
@@ -237,6 +274,9 @@ export default function App() {
   const knots = activeCase?.payload?.knots || [];
   const transcript = activeCase?.payload?.transcript || [];
   const suggestions = activeCase?.payload?.suggestions || [];
+  const previousVerdict = activeCase?.payload?.previous_verdict || null;
+  const taughtStatus = activeCase?.payload?.taught_status || null;
+  const taughtSourceId = activeCase?.payload?.taught_source_id || null;
   const frayIndex = knots.findIndex((k) => k.is_fray_point);
 
   const bandMode = health?.band?.mode || health?.band_dispatch_mode || 'unknown';
@@ -439,7 +479,60 @@ export default function App() {
               </div>
               <h2 className="story-question">{activeCase.question}</h2>
             </div>
+
+            <div className="reviewer-bar">
+              <label htmlFor="reviewer-name-input" className="reviewer-label">
+                Reviewing as
+              </label>
+              <input
+                id="reviewer-name-input"
+                className="reviewer-input"
+                type="text"
+                placeholder="Your name (e.g. Priya Nair)"
+                value={reviewerName}
+                onChange={(e) => updateReviewerName(e.target.value)}
+              />
+            </div>
           </div>
+
+          {previousVerdict && taughtStatus === 'saved_still_indexing' && (
+            <div className="learning-banner is-indexing" role="status">
+              <div className="learning-banner-body">
+                <p className="learning-eyebrow">Saved in Hindsight — still indexing</p>
+                <p className="learning-text">
+                  Record {taughtSourceId || 'note'} was retained, but Hindsight recall is still indexing it. Wait a few seconds and re-check to see the updated verdict.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => inspectRule(activeCase.question)}
+                disabled={loading}
+              >
+                <RefreshIcon size={15} />
+                <span>Re-check now</span>
+              </button>
+            </div>
+          )}
+
+          {previousVerdict && taughtStatus !== 'saved_still_indexing' && (
+            <div className="learning-banner is-updated" role="status">
+              <div className="learning-banner-body">
+                <p className="learning-eyebrow">Memory updated from live teaching</p>
+                <div className="learning-transition">
+                  <span className={`verdict-chip ${verdictClass(previousVerdict)}`}>{previousVerdict}</span>
+                  <span className="learning-arrow" aria-hidden="true">→</span>
+                  <span className={`verdict-chip ${verdictClass(verified?.verdict || activeCase.verdict)}`}>
+                    {verified?.verdict || activeCase.verdict}
+                  </span>
+                  {taughtSourceId && <span className="knot-source">{taughtSourceId}</span>}
+                </div>
+                <p className="learning-text">
+                  Newly retained evidence is highlighted on the cord and immediately evaluated by Historian and Challenger.
+                </p>
+              </div>
+            </div>
+          )}
 
           {activeCase.status !== 'completed' && (
             <div className="alert-box" role="alert" style={{ marginBottom: '1.5rem' }}>
@@ -726,27 +819,28 @@ export default function App() {
                     <div className="detail-block">
                       <h3>Teach the missing reason</h3>
                       <p className="muted-note">
-                        Know why this rule exists? Record it into Hindsight and immediately re-run the same check.
+                        Know why this rule exists? Record it into Hindsight as{' '}
+                        <strong>{reviewerName.trim() || 'your reviewer name'}</strong> and immediately re-run the same check.
                       </p>
                       <form className="inline-form" onSubmit={handleTeach}>
-                        <div className="form-row">
+                        {!reviewerName.trim() && (
                           <input
                             className="field"
                             type="text"
-                            placeholder="Your name (e.g. Priya Nair)"
-                            value={teachActor}
-                            onChange={(e) => setTeachActor(e.target.value)}
+                            placeholder="Reviewing as (e.g. Priya Nair)"
+                            value={reviewerName}
+                            onChange={(e) => updateReviewerName(e.target.value)}
                             disabled={teachBusy}
                           />
-                          <input
-                            className="field"
-                            type="text"
-                            placeholder="Source ID (optional, e.g. DEC-201)"
-                            value={teachSourceId}
-                            onChange={(e) => setTeachSourceId(e.target.value)}
-                            disabled={teachBusy}
-                          />
-                        </div>
+                        )}
+                        <input
+                          className="field"
+                          type="text"
+                          placeholder="Source ID (optional, e.g. DEC-201)"
+                          value={teachSourceId}
+                          onChange={(e) => setTeachSourceId(e.target.value)}
+                          disabled={teachBusy}
+                        />
                         <textarea
                           className="field"
                           rows={2}
@@ -767,59 +861,68 @@ export default function App() {
 
                   {/* Human Approve / Override / Correct */}
                   <div className="detail-block">
-                    <h3>Human sign-off</h3>
+                    <div className="signoff-heading-row">
+                      <h3>Human sign-off</h3>
+                      {decisionSavedNote && (
+                        <span className="recorded-badge" role="status">
+                          <CheckCircleIcon size={14} />
+                          <span>{decisionSavedNote}</span>
+                        </span>
+                      )}
+                    </div>
+
                     {activeCase.decisions?.length > 0 && (
-                      <div style={{ marginBottom: '0.75rem' }}>
+                      <ol className="decision-ledger" aria-label="Decision ledger">
                         {activeCase.decisions.map((dec) => (
-                          <div key={dec.id} className="decision-row">
-                            <strong>{dec.actor_name}</strong> ({dec.action} → {dec.verdict}):{' '}
-                            {dec.reason}
-                            {dec.supersedes_decision_id && (
-                              <span className="muted-inline">
-                                {' '}
-                                [supersedes {dec.supersedes_decision_id}]
-                              </span>
-                            )}{' '}
-                            <button
-                              type="button"
-                              className="btn-ghost btn-sm"
-                              style={{ marginLeft: '0.5rem' }}
-                              onClick={() => setCorrectingId(dec.id)}
-                            >
-                              Correct
-                            </button>
-                          </div>
+                          <li key={dec.id} className="ledger-entry">
+                            <span className="ledger-dot" aria-hidden="true" />
+                            <div className="ledger-content">
+                              <div className="ledger-top">
+                                <strong>{dec.actor_name}</strong>
+                                <span className="ledger-action-chip">
+                                  {dec.action} → {dec.verdict}
+                                </span>
+                                {dec.created_at && (
+                                  <span className="ledger-date">{formatDate(dec.created_at)}</span>
+                                )}
+                                <span className="ledger-hindsight-chip">Recorded in Hindsight</span>
+                              </div>
+                              <p className="ledger-reason">{dec.reason}</p>
+                              <div className="ledger-actions">
+                                {dec.supersedes_decision_id && (
+                                  <span className="muted-inline">
+                                    Supersedes {dec.supersedes_decision_id.slice(0, 12)}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn-ghost btn-sm"
+                                  onClick={() => {
+                                    setCorrectingId(dec.id);
+                                    setOverrideOpen(true);
+                                  }}
+                                >
+                                  Correct
+                                </button>
+                              </div>
+                            </div>
+                          </li>
                         ))}
-                      </div>
+                      </ol>
                     )}
 
                     <div className="inline-form">
-                      {correctingId && (
-                        <div className="alert-box">
-                          Recording a correction that supersedes decision <code>{correctingId}</code>.
-                        </div>
-                      )}
-                      <div className="form-row">
+                      {!reviewerName.trim() && (
                         <input
                           className="field"
                           type="text"
-                          placeholder="Your name (required)"
-                          value={actorName}
-                          onChange={(e) => setActorName(e.target.value)}
+                          placeholder="Reviewing as (required)"
+                          value={reviewerName}
+                          onChange={(e) => updateReviewerName(e.target.value)}
                           disabled={decisionBusy}
                         />
-                        <select
-                          className="field"
-                          aria-label="Verdict if overriding or correcting"
-                          value={overrideVerdict}
-                          onChange={(e) => setOverrideVerdict(e.target.value)}
-                          disabled={decisionBusy}
-                        >
-                          <option value="Keep">Keep</option>
-                          <option value="Safe to remove">Safe to remove</option>
-                          <option value="Ask someone">Ask someone</option>
-                        </select>
-                      </div>
+                      )}
+
                       <input
                         className="field"
                         type="text"
@@ -828,46 +931,88 @@ export default function App() {
                         onChange={(e) => setDecisionReason(e.target.value)}
                         disabled={decisionBusy}
                       />
-                      <div className="form-row">
-                        {!correctingId ? (
-                          <>
-                            <button
-                              type="button"
-                              className="btn-primary"
+
+                      {!correctingId ? (
+                        <div className="signoff-action-row">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={decisionBusy}
+                            onClick={() => handleDecision('approve')}
+                          >
+                            {decisionBusy && <span className="btn-spinner" aria-hidden="true" />}
+                            <span>{decisionBusy ? 'Saving...' : 'Approve verdict'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            aria-expanded={overrideOpen}
+                            onClick={() => setOverrideOpen((prev) => !prev)}
+                          >
+                            <ChevronDownIcon size={14} rotated={overrideOpen} />
+                            <span>Override</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="alert-box">
+                          <AlertIcon size={16} />
+                          <div>
+                            Correcting decision <code>{correctingId.slice(0, 12)}</code>
+                          </div>
+                        </div>
+                      )}
+
+                      {(overrideOpen || correctingId) && (
+                        <div className="override-panel">
+                          <label className="override-label" htmlFor="override-verdict-select">
+                            {correctingId ? 'Corrected verdict' : 'Select override verdict'}
+                          </label>
+                          <div className="form-row">
+                            <select
+                              id="override-verdict-select"
+                              className="field"
+                              value={overrideVerdict}
+                              onChange={(e) => setOverrideVerdict(e.target.value)}
                               disabled={decisionBusy}
-                              onClick={() => handleDecision('approve')}
                             >
-                              {decisionBusy ? 'Saving...' : 'Approve verdict'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              disabled={decisionBusy}
-                              onClick={() => handleDecision('override')}
-                            >
-                              Override with selected verdict
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              className="btn-primary"
-                              disabled={decisionBusy}
-                              onClick={() => handleDecision('correct')}
-                            >
-                              {decisionBusy ? 'Saving...' : 'Record correction'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              onClick={() => setCorrectingId(null)}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        )}
-                      </div>
+                              <option value="Keep">Keep</option>
+                              <option value="Safe to remove">Safe to remove</option>
+                              <option value="Ask someone">Ask someone</option>
+                            </select>
+                            {!correctingId ? (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={decisionBusy}
+                                onClick={() => handleDecision('override')}
+                              >
+                                {decisionBusy ? 'Saving...' : 'Record override'}
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn-primary"
+                                  disabled={decisionBusy}
+                                  onClick={() => handleDecision('correct')}
+                                >
+                                  {decisionBusy ? 'Saving...' : 'Record correction'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-ghost"
+                                  onClick={() => {
+                                    setCorrectingId(null);
+                                    setOverrideOpen(false);
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
