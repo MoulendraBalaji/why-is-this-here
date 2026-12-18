@@ -341,6 +341,39 @@ class CaseService:
 
         return self.db.get_case(case_id)  # type: ignore[return-value]
 
+    def _wait_for_taught_memory(
+        self,
+        *,
+        question: str,
+        doc_id: str,
+        source_id: str,
+        case_id: str,
+        timeout_s: float = 25.0,
+    ) -> bool:
+        deadline = time.monotonic() + timeout_s
+        interval = 0.8
+        while time.monotonic() < deadline:
+            try:
+                bundle = self.memory_store.recall_evidence(
+                    question,
+                    budget="low",
+                    tags=[f"case:{case_id}"],
+                    limit=10,
+                )
+                if any(
+                    m.document_id == doc_id or m.source_id == source_id
+                    for m in bundle.memories
+                ):
+                    return True
+            except HindsightServiceError as exc:
+                logger.warning("Recall check while polling taught doc %s failed: %s", doc_id, exc)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(interval, remaining))
+            interval = min(interval * 1.25, 2.0)
+        return False
+
     def teach_missing_reason(
         self,
         *,
@@ -348,6 +381,7 @@ class CaseService:
         actor_name: str,
         reason_text: str,
         source_id: str | None = None,
+        poll_timeout_s: float = 25.0,
     ) -> dict[str, Any]:
         case = self.db.get_case(case_id)
         if not case:
@@ -358,6 +392,7 @@ class CaseService:
         if not actor or not text:
             raise ValueError("Your name and the missing reason are required.")
 
+        previous_verdict = case.get("verdict")
         src = (source_id or f"TEACH-{uuid.uuid4().hex[:6].upper()}").strip()
         doc_id = f"taught-{case_id}-{uuid.uuid4().hex[:8]}"
         self.memory_store.retain_record(
@@ -372,10 +407,45 @@ class CaseService:
                 metadata={"case_id": case_id, "taught": "true"},
             )
         )
-        # Allow Hindsight indexing before re-running the question
-        time.sleep(2.5)
-        return self.submit_case(
+
+        indexed = self._wait_for_taught_memory(
+            question=case["question"],
+            doc_id=doc_id,
+            source_id=src,
+            case_id=case_id,
+            timeout_s=poll_timeout_s,
+        )
+        if not indexed:
+            payload = dict(case.get("payload") or {})
+            payload["previous_verdict"] = previous_verdict
+            payload["taught_status"] = "saved_still_indexing"
+            payload["taught_source_id"] = src
+            payload["taught_document_id"] = doc_id
+            self.db.save_case_result(
+                case_id=case_id,
+                status="indexing",
+                verdict=previous_verdict,
+                error_message="Saved to Hindsight, still indexing. Re-check in a few seconds.",
+                payload=payload,
+            )
+            return self.db.get_case(case_id)  # type: ignore[return-value]
+
+        rerun = self.submit_case(
             question=case["question"],
             client_request_id=f"teach_rerun_{case_id}_{uuid.uuid4().hex[:8]}",
             include_no_memory=False,
         )
+        rerun_payload = dict(rerun.get("payload") or {})
+        rerun_payload["previous_verdict"] = previous_verdict
+        rerun_payload["taught_status"] = "indexed"
+        rerun_payload["taught_source_id"] = src
+        rerun_payload["taught_document_id"] = doc_id
+        self.db.save_case_result(
+            case_id=rerun["id"],
+            status=rerun["status"],
+            verdict=rerun.get("verdict"),
+            stalled_step=rerun.get("stalled_step"),
+            error_message=rerun.get("error_message"),
+            payload=rerun_payload,
+        )
+        return self.db.get_case(rerun["id"])  # type: ignore[return-value]

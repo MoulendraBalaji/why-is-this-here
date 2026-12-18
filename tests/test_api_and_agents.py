@@ -176,6 +176,25 @@ def test_teaching_path_retains_and_reruns(tmp_path: Path, monkeypatch) -> None:
     ]
 
     memory_store = MagicMock()
+    # First recall poll misses (still indexing), second poll returns taught_mem with matching source_id
+    memory_store.recall_evidence.side_effect = [
+        empty_bundle,
+        RecallBundle(
+            query="Annapurna Dairy",
+            memories=[
+                MemoryRecord(
+                    id="mem-taught-1",
+                    text=taught_mem.text,
+                    source_text=taught_mem.source_text,
+                    context="decision note",
+                    occurred_at="2026-12-17T10:00:00Z",
+                    source_id="DEC-201",
+                    author="Priya Nair",
+                    score=0.99,
+                )
+            ],
+        ),
+    ]
     client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
 
     first = client.post("/api/cases", json={"question": "Can I remove second approval for Annapurna Dairy?"})
@@ -185,9 +204,60 @@ def test_teaching_path_retains_and_reruns(tmp_path: Path, monkeypatch) -> None:
         f"/api/cases/{first.json()['id']}/teach",
         json={
             "actor_name": "Priya Nair",
+            "source_id": "DEC-201",
             "reason_text": "Requires 2nd finance sign-off for dairy invoices above ₹50,000 after 2024 audit.",
         },
     )
     assert taught.status_code == 200
-    assert taught.json()["verdict"] == "Keep"
+    body = taught.json()
+    assert body["verdict"] == "Keep"
+    assert body["payload"]["previous_verdict"] == "Ask someone"
+    assert body["payload"]["taught_status"] == "indexed"
+    assert body["payload"]["taught_source_id"] == "DEC-201"
     assert memory_store.retain_record.call_count == 1
+    assert memory_store.recall_evidence.call_count == 2
+
+
+def test_teaching_path_returns_saved_still_indexing_on_timeout(tmp_path: Path, monkeypatch) -> None:
+    clock = {"now": 0.0}
+
+    def fake_monotonic() -> float:
+        return clock["now"]
+
+    def fake_sleep(dt: float) -> None:
+        clock["now"] += max(dt, 10.0)
+
+    monkeypatch.setattr("api.service.time.monotonic", fake_monotonic)
+    monkeypatch.setattr("api.service.time.sleep", fake_sleep)
+
+    empty_bundle = RecallBundle(query="Annapurna Dairy", memories=[])
+    ask_verdict = VerifiedVerdict(verdict=Verdict.ASK_SOMEONE, what_was_found="Nothing recorded.")
+    coordinator = MagicMock()
+    coordinator.run_case_in_room.return_value = {
+        "room_id": "room-teach-timeout",
+        "room_url": "https://app.band.ai/chats/room-teach-timeout",
+        "historian_payload": {"bundle": empty_bundle.model_dump(mode="json"), "historian": None},
+        "challenger_payload": {"challenger": None, "verified": ask_verdict.model_dump(mode="json")},
+        "transcript": [],
+    }
+
+    memory_store = MagicMock()
+    memory_store.recall_evidence.return_value = empty_bundle
+    client = _make_test_client(tmp_path, coordinator, memory_store, MagicMock())
+
+    first = client.post("/api/cases", json={"question": "Can I remove second approval for Annapurna Dairy?"})
+    taught = client.post(
+        f"/api/cases/{first.json()['id']}/teach",
+        json={
+            "actor_name": "Priya Nair",
+            "reason_text": "Requires 2nd finance sign-off for dairy invoices above ₹50,000.",
+        },
+    )
+    assert taught.status_code == 200
+    body = taught.json()
+    assert body["status"] == "indexing"
+    assert body["payload"]["taught_status"] == "saved_still_indexing"
+    assert body["payload"]["previous_verdict"] == "Ask someone"
+    assert "still indexing" in body["error_message"].lower()
+    # Must NOT re-run evaluation if Hindsight has not indexed the new fact yet
+    assert coordinator.run_case_in_room.call_count == 1
