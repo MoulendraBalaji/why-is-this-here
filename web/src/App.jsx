@@ -3,21 +3,52 @@ import { api } from './api.js';
 import {
   AlertIcon,
   ArrowLeftIcon,
+  CheckCircleIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  ExternalLinkIcon,
   RefreshIcon,
   SearchIcon,
   TagIcon,
   VerdictShape,
 } from './icons.jsx';
 
+const ROLE_LABELS = {
+  origin: 'Origin',
+  incident: 'Incident',
+  reason: 'Reason recorded',
+  expiry: 'Reason ended',
+  contradiction: 'Conflict',
+  decision: 'Decision',
+};
+
+function formatDate(iso) {
+  if (!iso) return 'Undated';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(parsed);
+}
+
+function FrayedCordSvg() {
+  return (
+    <svg className="frayed-cord-svg" width="28" height="44" viewBox="0 0 28 44" fill="none" aria-hidden="true">
+      <path d="M14 0v14" stroke="var(--cord)" strokeWidth="3.5" strokeLinecap="round" />
+      <path d="M14 14C11 22 6 27 5 40" stroke="var(--cord)" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M14 14C14 23 15 30 13 42" stroke="var(--cord)" strokeWidth="2" strokeLinecap="round" />
+      <path d="M14 14C17 22 22 28 23 39" stroke="var(--cord)" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M14 15C18 19 21 21 25 24" stroke="var(--remove)" strokeWidth="1.5" strokeLinecap="round" strokeDasharray="2 3" />
+    </svg>
+  );
+}
+
 function verdictClass(verdict) {
   if (verdict === 'Keep') return 'verdict-keep';
   if (verdict === 'Safe to remove') return 'verdict-remove';
   return 'verdict-ask';
-}
-
-function formatDate(iso) {
-  if (!iso) return 'Undated';
-  return iso.slice(0, 10);
 }
 
 export default function App() {
@@ -31,6 +62,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [expandedKnotId, setExpandedKnotId] = useState(null);
+  const [copiedId, setCopiedId] = useState('');
 
   const [compareMemoryOff, setCompareMemoryOff] = useState(false);
   const [comparingLoading, setComparingLoading] = useState(false);
@@ -74,6 +106,15 @@ export default function App() {
         setRulesError(err.message || 'Backend unavailable — could not load rules.');
       })
       .finally(() => setRulesLoading(false));
+  }
+
+  function copyId(text) {
+    if (!text) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopiedId(text);
+    setTimeout(() => setCopiedId((prev) => (prev === text ? '' : prev)), 1800);
   }
 
   useEffect(() => {
@@ -383,376 +424,455 @@ export default function App() {
       ) : (
         <main className="screen-story">
           <div className="story-header">
-            <div>
-              <span className="sample-code">{activeCase.id}</span>
+            <div className="story-header-main">
+              <div className="story-meta-row">
+                <button
+                  type="button"
+                  className="case-id-pill"
+                  onClick={() => copyId(activeCase.id)}
+                  title="Copy case ID"
+                >
+                  <span>Case {activeCase.id.slice(0, 14)}</span>
+                  <CopyIcon size={13} />
+                  {copiedId === activeCase.id && <span className="copied-note">Copied</span>}
+                </button>
+              </div>
               <h2 className="story-question">{activeCase.question}</h2>
             </div>
           </div>
 
           {activeCase.status !== 'completed' && (
             <div className="alert-box" role="alert" style={{ marginBottom: '1.5rem' }}>
-              <strong>
-                {activeCase.stalled_step
-                  ? `Stalled at ${activeCase.stalled_step}`
-                  : 'Evaluation incomplete'}
-                :
-              </strong>{' '}
-              {activeCase.error_message || 'The agent handoff did not complete.'}{' '}
+              <AlertIcon size={18} />
+              <div className="alert-body">
+                <strong>
+                  {activeCase.stalled_step
+                    ? `Stalled at ${activeCase.stalled_step}`
+                    : 'Evaluation incomplete'}
+                </strong>
+                <span>{activeCase.error_message || 'The agent handoff did not complete.'}</span>
+              </div>
               <button
                 type="button"
                 className="btn-secondary"
                 onClick={handleRetry}
                 disabled={loading}
-                style={{ marginLeft: '0.75rem' }}
               >
-                {loading ? 'Retrying...' : 'Retry handoff'}
+                {loading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={15} />}
+                <span>{loading ? 'Retrying...' : 'Retry handoff'}</span>
               </button>
             </div>
           )}
 
-          <div className={`compare-grid ${compareMemoryOff ? 'with-side-by-side' : ''}`}>
-            {compareMemoryOff && (
-              <aside className="no-memory-panel" aria-label="Without memory baseline">
-                <p className="panel-eyebrow">Memory OFF — Same model, recall disabled</p>
+          {compareMemoryOff && (
+            <section className="compare-strip" aria-label="Memory OFF vs Memory ON comparison">
+              <article className="compare-card is-off">
+                <p className="panel-eyebrow">Memory OFF · Same model, recall disabled</p>
                 {comparingLoading ? (
-                  <p className="no-memory-text">Running sequential baseline check...</p>
+                  <div className="skeleton-lines" aria-live="polite">
+                    <span className="skeleton-line" />
+                    <span className="skeleton-line is-short" />
+                  </div>
                 ) : (
                   <p className="no-memory-text">
                     {activeCase.no_memory_answer || 'No baseline answer generated yet.'}
                   </p>
                 )}
-              </aside>
-            )}
+              </article>
+              <article className="compare-card is-on">
+                <p className="panel-eyebrow">Memory ON · Hindsight + Challenger</p>
+                <p className="no-memory-text">
+                  <strong>{verified?.verdict || 'Pending verdict'}:</strong>{' '}
+                  {verified?.verdict_withheld_reason ||
+                    verified?.what_was_found ||
+                    'Checking Hindsight records.'}
+                </p>
+              </article>
+            </section>
+          )}
 
-            <section className="cord-stage" aria-label="Rule history timeline and verdict tag">
-              <div className="cord-anchor">
-                <span className="cord-anchor-pin" aria-hidden="true" />
-                <span>Oldest recorded event at top</span>
-              </div>
+          <div className="story-columns">
+            <section className="cord-column" aria-label="Rule history timeline">
+              <div className="cord-stage">
+                <div className="cord-anchor">
+                  <span className="cord-anchor-pin" aria-hidden="true" />
+                  <span>Oldest recorded event at top</span>
+                </div>
 
-              <ol className="cord-list">
                 {knots.length === 0 ? (
-                  <li className="knot-item">
-                    <span className="knot-segment" aria-hidden="true" />
-                    <span className="knot-dot" aria-hidden="true" />
-                    <div className="knot-btn" style={{ cursor: 'default' }}>
-                      <div className="knot-meta">
-                        <span className="knot-date">No relevant knots</span>
+                  <div className="cord-list">
+                    <div className="knot-item">
+                      <span className="knot-segment" aria-hidden="true" />
+                      <span className="knot-dot" aria-hidden="true" />
+                      <div className="empty-cord-card">
+                        <p className="empty-cord-eyebrow">No relevant records recalled</p>
+                        <h3 className="empty-cord-title">Nothing relevant found in company memory</h3>
+                        <p className="empty-cord-copy">
+                          Hindsight returned no matching history for this rule. When no reason is on file, the safest verdict is Ask someone — or teach the missing reason directly.
+                        </p>
                       </div>
-                      <p className="knot-summary">
-                        Nothing relevant was found in Hindsight memory for this rule.
-                      </p>
                     </div>
-                  </li>
+                  </div>
                 ) : (
-                  knots.map((knot, idx) => {
-                    const expanded = expandedKnotId === knot.memory_id;
-                    const frayedHere = frayIndex !== -1 && idx >= frayIndex;
-                    return (
-                      <li key={knot.memory_id} className="knot-item">
-                        <span
-                          className={`knot-segment ${frayedHere ? 'is-frayed' : ''}`}
-                          aria-hidden="true"
-                        />
-                        <span
-                          className={`knot-dot role-${knot.role}`}
-                          aria-hidden="true"
-                        />
-                        <button
-                          type="button"
-                          className="knot-btn"
-                          aria-expanded={expanded}
-                          onClick={() =>
-                            setExpandedKnotId(expanded ? null : knot.memory_id)
-                          }
+                  <ol className="cord-list">
+                    {knots.map((knot, idx) => {
+                      const expanded = expandedKnotId === knot.memory_id;
+                      const frayedHere = frayIndex !== -1 && idx >= frayIndex;
+                      const roleLabel = ROLE_LABELS[knot.role] || knot.role || 'Record';
+                      return (
+                        <li
+                          key={knot.memory_id}
+                          className={`knot-item ${knot.is_newly_taught ? 'is-newly-taught' : ''}`}
                         >
-                          <div className="knot-meta">
-                            <span className="knot-date">{formatDate(knot.occurred_at)}</span>
-                            <span className="knot-source">{knot.source_id}</span>
-                            <span className="knot-role">{knot.role}</span>
-                          </div>
-                          <p className="knot-summary">{knot.summary}</p>
+                          <span
+                            className={`knot-segment ${frayedHere ? 'is-frayed' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className={`knot-dot role-${knot.role}`}
+                            aria-hidden="true"
+                          />
                           {knot.is_fray_point && (
-                            <div className="fray-callout">
-                              Cord frays here — later record shows the original reason ended.
+                            <div className="fray-strand-anchor" aria-hidden="true">
+                              <FrayedCordSvg />
                             </div>
                           )}
-                          {!knot.is_fray_point && frayedHere && (
-                            <div className="fray-callout">Post-expiry confirmation</div>
-                          )}
-                        </button>
+                          <button
+                            type="button"
+                            className={`knot-btn ${knot.is_fray_point ? 'is-fray-node' : ''}`}
+                            aria-expanded={expanded}
+                            onClick={() =>
+                              setExpandedKnotId(expanded ? null : knot.memory_id)
+                            }
+                          >
+                            <div className="knot-top">
+                              <div className="knot-meta">
+                                <span className="knot-date">{formatDate(knot.occurred_at)}</span>
+                                <span className="knot-source">{knot.source_id}</span>
+                                <span className={`knot-role-chip role-${knot.role}`}>
+                                  {roleLabel}
+                                </span>
+                                {knot.is_newly_taught && (
+                                  <span className="knot-new-badge">Just taught</span>
+                                )}
+                              </div>
+                              <ChevronDownIcon size={16} rotated={expanded} />
+                            </div>
+                            <p className="knot-summary">{knot.summary}</p>
+                            {knot.is_fray_point && (
+                              <div className="fray-callout">
+                                Cord frays here — later record shows the original reason ended.
+                              </div>
+                            )}
+                            {!knot.is_fray_point && frayedHere && (
+                              <div className="fray-callout">Post-expiry confirmation</div>
+                            )}
+                          </button>
 
-                        {expanded && (
-                          <div className="source-drawer" role="region" aria-label={`Source ${knot.source_id}`}>
-                            <p className="source-serif">{knot.source_text}</p>
-                            <p className="source-footnote">
-                              Author: {knot.author} · Context: {knot.context || 'record'} · Memory ID:{' '}
-                              {knot.memory_id}
-                            </p>
+                          <div className={`source-drawer-wrap ${expanded ? 'is-open' : ''}`}>
+                            <div className="source-drawer-inner">
+                              <div
+                                className="source-drawer"
+                                role="region"
+                                aria-label={`Source ${knot.source_id}`}
+                              >
+                                <p className="source-serif">{knot.source_text}</p>
+                                <div className="source-details-row">
+                                  <span className="source-footnote">
+                                    By {knot.author || 'Unknown'} · {knot.context || 'record'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn-copy-id"
+                                    onClick={() => copyId(knot.memory_id)}
+                                    title={`Copy memory ID ${knot.memory_id}`}
+                                  >
+                                    <CopyIcon size={12} />
+                                    <span>
+                                      {copiedId === knot.memory_id
+                                        ? 'Copied'
+                                        : `ID ${knot.memory_id.slice(0, 10)}`}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
                           </div>
-                        )}
-                      </li>
-                    );
-                  })
+                        </li>
+                      );
+                    })}
+                  </ol>
                 )}
-              </ol>
 
-              {/* Verdict tag tied to the bottom of the cord */}
-              <div className="verdict-tag-wrap">
-                <span
-                  className={`verdict-tie ${frayIndex !== -1 ? 'is-frayed' : ''}`}
-                  style={
-                    frayIndex !== -1
-                      ? {
-                          background:
-                            'repeating-linear-gradient(to bottom, var(--cord) 0px, var(--cord) 6px, transparent 6px, transparent 12px)',
-                        }
-                      : undefined
-                  }
-                  aria-hidden="true"
-                />
-                <div className="verdict-tag">
-                  <div className="verdict-header">
-                    <span className="tag-grommet" aria-hidden="true" />
-                    <span className={`verdict-stamp ${verdictClass(verified?.verdict)}`}>
-                      <VerdictShape verdict={verified?.verdict} />
-                      <span>
-                        {verified?.verdict ? verified.verdict : 'Verdict withheld (rate limit)'}
-                      </span>
-                    </span>
-                  </div>
-                  <p className="verdict-summary">
-                    {verified?.verdict_withheld_reason ||
-                      verified?.what_was_found ||
-                      'Inspection completed.'}
-                  </p>
+                <div className="cord-end-cap">
+                  <span className={`cord-end-tie ${frayIndex !== -1 ? 'is-frayed' : ''}`} aria-hidden="true" />
+                  <span>{frayIndex !== -1 ? 'Cord frayed · tied to inspection tag' : 'Tied to verdict inspection tag'}</span>
                 </div>
               </div>
 
-              {/* Under the tag */}
-              <div className="under-tag">
-                {verified?.guardrail_notes?.length > 0 && (
-                  <div className="alert-box">
-                    <strong>Guardrails applied:</strong>
-                    <ul className="detail-list">
-                      {verified.guardrail_notes.map((note, i) => (
-                        <li key={i}>{note}</li>
-                      ))}
-                    </ul>
-                  </div>
+              {/* Band room exchange */}
+              <div className="detail-block band-exchange-block">
+                <div className="band-header">
+                  <h3>Band room exchange</h3>
+                  {activeCase.room_url && (
+                    <a className="btn-ghost btn-sm" href={activeCase.room_url} target="_blank" rel="noreferrer">
+                      <span>Open Band room</span>
+                      <ExternalLinkIcon size={13} />
+                    </a>
+                  )}
+                </div>
+                {transcript.length === 0 ? (
+                  <p className="muted-note">No Band room messages recorded for this run.</p>
+                ) : (
+                  <ul className="band-log">
+                    {transcript.map((item, idx) => (
+                      <li key={item.id || idx}>
+                        <span className="speaker-tag">{item.speaker}</span>
+                        <span>{item.content}</span>
+                      </li>
+                    ))}
+                  </ul>
                 )}
+              </div>
+            </section>
 
-                <div className="detail-block">
-                  <h3>What is missing &amp; who to ask</h3>
-                  <p style={{ margin: '0.25rem 0' }}>
-                    <strong>Missing:</strong>{' '}
-                    {verified?.what_is_missing?.length
-                      ? verified.what_is_missing.join('; ')
-                      : 'No missing evidence flagged.'}
-                  </p>
-                  <p style={{ margin: '0.25rem 0' }}>
-                    <strong>Who to ask:</strong>{' '}
-                    {verified?.who_to_ask?.length
-                      ? verified.who_to_ask.join(', ')
-                      : 'Rule owner / operations lead'}
-                  </p>
+            <aside className="verdict-column" aria-label="Inspection verdict and sign-off">
+              <div className="verdict-sticky">
+                {/* Verdict tag tied by cord */}
+                <div className="verdict-tag-wrap">
+                  <span
+                    className={`verdict-tie ${frayIndex !== -1 ? 'is-frayed' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <div className="verdict-tag" key={activeCase.id + (verified?.verdict || '')}>
+                    <div className="verdict-header">
+                      <span className="tag-grommet" aria-hidden="true" />
+                      <span className={`verdict-stamp ${verdictClass(verified?.verdict)}`}>
+                        <VerdictShape verdict={verified?.verdict} />
+                        <span>
+                          {verified?.verdict ? verified.verdict : 'Verdict withheld (rate limit)'}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="verdict-summary">
+                      {verified?.verdict_withheld_reason ||
+                        verified?.what_was_found ||
+                        'Inspection completed.'}
+                    </p>
+                  </div>
                 </div>
 
-                {suggestions.length > 0 && (
-                  <div className="detail-block">
-                    <h3>Closest known rules</h3>
-                    <div className="form-row">
-                      {suggestions.map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => {
-                            setQuestion(s.question);
-                            inspectRule(s.question);
-                          }}
-                        >
-                          {s.id}: {s.title}
-                        </button>
-                      ))}
+                {/* Under the tag */}
+                <div className="under-tag">
+                  {verified?.guardrail_notes?.length > 0 && (
+                    <div className="alert-box">
+                      <AlertIcon size={17} />
+                      <div>
+                        <strong>Guardrails applied:</strong>
+                        <ul className="detail-list">
+                          {verified.guardrail_notes.map((note, i) => (
+                            <li key={i}>{note}</li>
+                          ))}
+                        </ul>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {/* Teaching path on Ask someone */}
-                {(verified?.verdict === 'Ask someone' || !verified?.verdict) && (
                   <div className="detail-block">
-                    <h3>Teach the missing reason</h3>
-                    <p style={{ margin: '0 0 0.65rem', color: 'var(--ink-muted)' }}>
-                      Know why this rule exists? Record it into Hindsight and immediately re-run the same check.
-                    </p>
-                    <form className="inline-form" onSubmit={handleTeach}>
+                    <h3>What is missing &amp; who to ask</h3>
+                    <dl className="facts-dl">
+                      <div>
+                        <dt>Missing</dt>
+                        <dd>
+                          {verified?.what_is_missing?.length
+                            ? verified.what_is_missing.join('; ')
+                            : 'No missing evidence flagged.'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Who to ask</dt>
+                        <dd>
+                          {verified?.who_to_ask?.length
+                            ? verified.who_to_ask.join(', ')
+                            : 'Rule owner / operations lead'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {suggestions.length > 0 && (
+                    <div className="detail-block">
+                      <h3>Closest known rules</h3>
+                      <div className="suggestion-list">
+                        {suggestions.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={() => {
+                              setQuestion(s.question);
+                              inspectRule(s.question);
+                            }}
+                          >
+                            {s.id}: {s.title}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Teaching path on Ask someone */}
+                  {(verified?.verdict === 'Ask someone' || !verified?.verdict) && (
+                    <div className="detail-block">
+                      <h3>Teach the missing reason</h3>
+                      <p className="muted-note">
+                        Know why this rule exists? Record it into Hindsight and immediately re-run the same check.
+                      </p>
+                      <form className="inline-form" onSubmit={handleTeach}>
+                        <div className="form-row">
+                          <input
+                            className="field"
+                            type="text"
+                            placeholder="Your name (e.g. Priya Nair)"
+                            value={teachActor}
+                            onChange={(e) => setTeachActor(e.target.value)}
+                            disabled={teachBusy}
+                          />
+                          <input
+                            className="field"
+                            type="text"
+                            placeholder="Source ID (optional, e.g. DEC-201)"
+                            value={teachSourceId}
+                            onChange={(e) => setTeachSourceId(e.target.value)}
+                            disabled={teachBusy}
+                          />
+                        </div>
+                        <textarea
+                          className="field"
+                          rows={2}
+                          placeholder="Why does this rule exist (or why has that reason ended)?"
+                          value={teachReason}
+                          onChange={(e) => setTeachReason(e.target.value)}
+                          disabled={teachBusy}
+                        />
+                        <div>
+                          <button type="submit" className="btn-primary" disabled={teachBusy}>
+                            {teachBusy && <span className="btn-spinner" aria-hidden="true" />}
+                            <span>{teachBusy ? 'Retaining & re-checking...' : 'Record reason & re-ask'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  )}
+
+                  {/* Human Approve / Override / Correct */}
+                  <div className="detail-block">
+                    <h3>Human sign-off</h3>
+                    {activeCase.decisions?.length > 0 && (
+                      <div style={{ marginBottom: '0.75rem' }}>
+                        {activeCase.decisions.map((dec) => (
+                          <div key={dec.id} className="decision-row">
+                            <strong>{dec.actor_name}</strong> ({dec.action} → {dec.verdict}):{' '}
+                            {dec.reason}
+                            {dec.supersedes_decision_id && (
+                              <span className="muted-inline">
+                                {' '}
+                                [supersedes {dec.supersedes_decision_id}]
+                              </span>
+                            )}{' '}
+                            <button
+                              type="button"
+                              className="btn-ghost btn-sm"
+                              style={{ marginLeft: '0.5rem' }}
+                              onClick={() => setCorrectingId(dec.id)}
+                            >
+                              Correct
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="inline-form">
+                      {correctingId && (
+                        <div className="alert-box">
+                          Recording a correction that supersedes decision <code>{correctingId}</code>.
+                        </div>
+                      )}
                       <div className="form-row">
                         <input
                           className="field"
                           type="text"
-                          placeholder="Your name (e.g. Priya Nair)"
-                          value={teachActor}
-                          onChange={(e) => setTeachActor(e.target.value)}
-                          disabled={teachBusy}
+                          placeholder="Your name (required)"
+                          value={actorName}
+                          onChange={(e) => setActorName(e.target.value)}
+                          disabled={decisionBusy}
                         />
-                        <input
+                        <select
                           className="field"
-                          type="text"
-                          placeholder="Source ID (optional, e.g. DEC-201)"
-                          value={teachSourceId}
-                          onChange={(e) => setTeachSourceId(e.target.value)}
-                          disabled={teachBusy}
-                        />
+                          aria-label="Verdict if overriding or correcting"
+                          value={overrideVerdict}
+                          onChange={(e) => setOverrideVerdict(e.target.value)}
+                          disabled={decisionBusy}
+                        >
+                          <option value="Keep">Keep</option>
+                          <option value="Safe to remove">Safe to remove</option>
+                          <option value="Ask someone">Ask someone</option>
+                        </select>
                       </div>
-                      <textarea
-                        className="field"
-                        rows={2}
-                        placeholder="Why does this rule exist (or why has that reason ended)?"
-                        value={teachReason}
-                        onChange={(e) => setTeachReason(e.target.value)}
-                        disabled={teachBusy}
-                      />
-                      <div>
-                        <button type="submit" className="btn-primary" disabled={teachBusy}>
-                          {teachBusy ? 'Retaining & re-checking...' : 'Record reason & re-ask'}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                )}
-
-                {/* Human Approve / Override / Correct */}
-                <div className="detail-block">
-                  <h3>Human sign-off</h3>
-                  {activeCase.decisions?.length > 0 && (
-                    <div style={{ marginBottom: '0.75rem' }}>
-                      {activeCase.decisions.map((dec) => (
-                        <div key={dec.id} className="decision-row">
-                          <strong>{dec.actor_name}</strong> ({dec.action} → {dec.verdict}):{' '}
-                          {dec.reason}
-                          {dec.supersedes_decision_id && (
-                            <span style={{ color: 'var(--ink-muted)' }}>
-                              {' '}
-                              [supersedes {dec.supersedes_decision_id}]
-                            </span>
-                          )}{' '}
-                          <button
-                            type="button"
-                            className="btn-link"
-                            style={{ marginLeft: '0.5rem', padding: '0.15rem 0.5rem', fontSize: '0.78rem' }}
-                            onClick={() => setCorrectingId(dec.id)}
-                          >
-                            Correct
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="inline-form">
-                    {correctingId && (
-                      <div className="alert-box">
-                        Recording a correction that supersedes decision <code>{correctingId}</code>.
-                      </div>
-                    )}
-                    <div className="form-row">
                       <input
                         className="field"
                         type="text"
-                        placeholder="Your name (required)"
-                        value={actorName}
-                        onChange={(e) => setActorName(e.target.value)}
+                        placeholder="One-line reason for this decision"
+                        value={decisionReason}
+                        onChange={(e) => setDecisionReason(e.target.value)}
                         disabled={decisionBusy}
                       />
-                      <select
-                        className="field"
-                        aria-label="Verdict if overriding or correcting"
-                        value={overrideVerdict}
-                        onChange={(e) => setOverrideVerdict(e.target.value)}
-                        disabled={decisionBusy}
-                      >
-                        <option value="Keep">Keep</option>
-                        <option value="Safe to remove">Safe to remove</option>
-                        <option value="Ask someone">Ask someone</option>
-                      </select>
-                    </div>
-                    <input
-                      className="field"
-                      type="text"
-                      placeholder="One-line reason for this decision"
-                      value={decisionReason}
-                      onChange={(e) => setDecisionReason(e.target.value)}
-                      disabled={decisionBusy}
-                    />
-                    <div className="form-row">
-                      {!correctingId ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={decisionBusy}
-                            onClick={() => handleDecision('approve')}
-                          >
-                            {decisionBusy ? 'Saving...' : 'Approve verdict'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            disabled={decisionBusy}
-                            onClick={() => handleDecision('override')}
-                          >
-                            Override with selected verdict
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={decisionBusy}
-                            onClick={() => handleDecision('correct')}
-                          >
-                            {decisionBusy ? 'Saving...' : 'Record correction'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => setCorrectingId(null)}
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      )}
+                      <div className="form-row">
+                        {!correctingId ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={decisionBusy}
+                              onClick={() => handleDecision('approve')}
+                            >
+                              {decisionBusy ? 'Saving...' : 'Approve verdict'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={decisionBusy}
+                              onClick={() => handleDecision('override')}
+                            >
+                              Override with selected verdict
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={decisionBusy}
+                              onClick={() => handleDecision('correct')}
+                            >
+                              {decisionBusy ? 'Saving...' : 'Record correction'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => setCorrectingId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-
-                {/* Band room exchange */}
-                <div className="detail-block">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                    <h3 style={{ margin: 0 }}>Band room exchange</h3>
-                    {activeCase.room_url && (
-                      <a href={activeCase.room_url} target="_blank" rel="noreferrer">
-                        Open Band room ({activeCase.room_id?.slice(0, 8)}…)
-                      </a>
-                    )}
-                  </div>
-                  {transcript.length === 0 ? (
-                    <p style={{ color: 'var(--ink-muted)' }}>No Band room messages recorded for this run.</p>
-                  ) : (
-                    <ul className="band-log">
-                      {transcript.map((item, idx) => (
-                        <li key={item.id || idx}>
-                          <span className="speaker-tag">{item.speaker}</span>
-                          <span>{item.content}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                 </div>
               </div>
-            </section>
+            </aside>
           </div>
         </main>
       )}
