@@ -178,6 +178,19 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
 
   const inFlightRef = useRef(false);
+  const storyHeadingRef = useRef(null);
+  const lastFocusedCaseKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!activeCase || activeCase.status === 'running') return;
+    const focusKey = `${activeCase.id}:${activeCase.status}:${activeCase.verdict || ''}`;
+    if (lastFocusedCaseKeyRef.current !== focusKey) {
+      lastFocusedCaseKeyRef.current = focusKey;
+      requestAnimationFrame(() => {
+        storyHeadingRef.current?.focus();
+      });
+    }
+  }, [activeCase]);
 
   function pushToast(message, tone = 'info') {
     const id = `toast_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
@@ -412,8 +425,22 @@ export default function App() {
   const modelUp = Boolean(health?.model?.ok);
   const bandUp = Boolean(health?.band?.ok);
 
+  const liveStatusText = !activeCase
+    ? loading
+      ? 'Opening Band room and checking memory.'
+      : ''
+    : activeCase.status === 'running'
+      ? `Evaluation running: stage ${(activeCase.stage || 'room_opened').replace('_', ' ')}.`
+      : `Inspection ${activeCase.status}: verdict ${verified?.verdict || activeCase.verdict || 'Ask someone'}.`;
+
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+      <div className="sr-only" aria-live="polite">
+        {liveStatusText}
+      </div>
       <header className="top-bar">
         <div className="brand-block">
           <div className="brand-title-row">
@@ -487,7 +514,7 @@ export default function App() {
       )}
 
       {!activeCase ? (
-        <main className="screen-ask">
+        <main id="main-content" tabIndex={-1} className="screen-ask">
           <div className="ask-intro">
             <h2 className="ask-heading">What are you about to remove?</h2>
             <p className="ask-subtitle">
@@ -515,6 +542,8 @@ export default function App() {
                 setQuestion(e.target.value);
                 if (questionError) setQuestionError('');
               }}
+              aria-invalid={Boolean(questionError)}
+              aria-describedby={questionError ? 'question-error' : undefined}
               disabled={loading}
             />
             <button type="submit" className={`btn-primary ${loading ? 'is-loading' : ''}`} disabled={loading}>
@@ -524,7 +553,7 @@ export default function App() {
           </form>
 
           {questionError && (
-            <p className="field-error" role="alert">
+            <p id="question-error" className="field-error" role="alert">
               {questionError}
             </p>
           )}
@@ -599,7 +628,7 @@ export default function App() {
           </section>
         </main>
       ) : (
-        <main className="screen-story">
+        <main id="main-content" tabIndex={-1} className="screen-story">
           <div className="story-header">
             <div className="story-header-main">
               <div className="story-meta-row">
@@ -614,7 +643,9 @@ export default function App() {
                   {copiedId === activeCase.id && <span className="copied-note">Copied</span>}
                 </button>
               </div>
-              <h2 className="story-question">{activeCase.question}</h2>
+              <h2 ref={storyHeadingRef} tabIndex={-1} className="story-question">
+                {activeCase.question}
+              </h2>
             </div>
 
             <div className="reviewer-bar">
@@ -778,6 +809,7 @@ export default function App() {
                             type="button"
                             className={`knot-btn ${knot.is_fray_point ? 'is-fray-node' : ''}`}
                             aria-expanded={expanded}
+                            aria-controls={`source-drawer-${knot.memory_id}`}
                             onClick={() =>
                               setExpandedKnotId(expanded ? null : knot.memory_id)
                             }
@@ -806,9 +838,13 @@ export default function App() {
                             )}
                           </button>
 
-                          <div className={`source-drawer-wrap ${expanded ? 'is-open' : ''}`}>
+                          <div
+                            className={`source-drawer-wrap ${expanded ? 'is-open' : ''}`}
+                            inert={expanded ? undefined : ''}
+                          >
                             <div className="source-drawer-inner">
                               <div
+                                id={`source-drawer-${knot.memory_id}`}
                                 className="source-drawer"
                                 role="region"
                                 aria-label={`Source ${knot.source_id}`}
@@ -968,16 +1004,26 @@ export default function App() {
                       </p>
                       <form className="inline-form" onSubmit={handleTeach}>
                         {!reviewerName.trim() && (
-                          <input
-                            className="field"
-                            type="text"
-                            placeholder="Reviewing as (e.g. Priya Nair)"
-                            value={reviewerName}
-                            onChange={(e) => updateReviewerName(e.target.value)}
-                            disabled={teachBusy}
-                          />
+                          <>
+                            <label htmlFor="teach-reviewer-input" className="sr-only">
+                              Reviewer name
+                            </label>
+                            <input
+                              id="teach-reviewer-input"
+                              className="field"
+                              type="text"
+                              placeholder="Reviewing as (e.g. Priya Nair)"
+                              value={reviewerName}
+                              onChange={(e) => updateReviewerName(e.target.value)}
+                              disabled={teachBusy}
+                            />
+                          </>
                         )}
+                        <label htmlFor="teach-source-input" className="sr-only">
+                          Source ID (optional)
+                        </label>
                         <input
+                          id="teach-source-input"
                           className="field"
                           type="text"
                           placeholder="Source ID (optional, e.g. DEC-201)"
@@ -985,7 +1031,11 @@ export default function App() {
                           onChange={(e) => setTeachSourceId(e.target.value)}
                           disabled={teachBusy}
                         />
+                        <label htmlFor="teach-reason-input" className="sr-only">
+                          Missing reason for this rule
+                        </label>
                         <textarea
+                          id="teach-reason-input"
                           className={`field ${teachError ? 'is-invalid' : ''}`}
                           rows={2}
                           placeholder="Why does this rule exist (or why has that reason ended)?"
@@ -994,10 +1044,12 @@ export default function App() {
                             setTeachReason(e.target.value);
                             if (teachError) setTeachError('');
                           }}
+                          aria-invalid={Boolean(teachError)}
+                          aria-describedby={teachError ? 'teach-error' : undefined}
                           disabled={teachBusy}
                         />
                         {teachError && (
-                          <p className="field-error" role="alert">
+                          <p id="teach-error" className="field-error" role="alert">
                             {teachError}
                           </p>
                         )}
@@ -1065,17 +1117,27 @@ export default function App() {
 
                     <div className="inline-form">
                       {!reviewerName.trim() && (
-                        <input
-                          className="field"
-                          type="text"
-                          placeholder="Reviewing as (required)"
-                          value={reviewerName}
-                          onChange={(e) => updateReviewerName(e.target.value)}
-                          disabled={decisionBusy}
-                        />
+                        <>
+                          <label htmlFor="decision-reviewer-input" className="sr-only">
+                            Reviewer name
+                          </label>
+                          <input
+                            id="decision-reviewer-input"
+                            className="field"
+                            type="text"
+                            placeholder="Reviewing as (required)"
+                            value={reviewerName}
+                            onChange={(e) => updateReviewerName(e.target.value)}
+                            disabled={decisionBusy}
+                          />
+                        </>
                       )}
 
+                      <label htmlFor="decision-reason-input" className="sr-only">
+                        One-line reason for this decision
+                      </label>
                       <input
+                        id="decision-reason-input"
                         className={`field ${decisionError ? 'is-invalid' : ''}`}
                         type="text"
                         placeholder="One-line reason for this decision"
@@ -1084,10 +1146,12 @@ export default function App() {
                           setDecisionReason(e.target.value);
                           if (decisionError) setDecisionError('');
                         }}
+                        aria-invalid={Boolean(decisionError)}
+                        aria-describedby={decisionError ? 'decision-error' : undefined}
                         disabled={decisionBusy}
                       />
                       {decisionError && (
-                        <p className="field-error" role="alert">
+                        <p id="decision-error" className="field-error" role="alert">
                           {decisionError}
                         </p>
                       )}

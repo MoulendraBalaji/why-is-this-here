@@ -128,6 +128,32 @@ body {
   border: 0;
 }
 
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--space-3);
+  z-index: 60;
+  background: var(--ink);
+  color: var(--surface-strong);
+  padding: 10px var(--space-4);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-md);
+}
+
+.skip-link:focus {
+  left: var(--space-4);
+}
+
+.story-question:focus {
+  outline: none;
+}
+
+#main-content:focus {
+  outline: none;
+}
+
 button,
 input,
 select,
@@ -1033,14 +1059,21 @@ a:focus-visible {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
+  visibility: hidden;
   transition:
     grid-template-rows var(--duration-normal) var(--ease-out),
-    opacity var(--duration-fast) var(--ease-out);
+    opacity var(--duration-fast) var(--ease-out),
+    visibility 0s linear var(--duration-normal);
 }
 
 .source-drawer-wrap.is-open {
   grid-template-rows: 1fr;
   opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows var(--duration-normal) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    visibility 0s linear 0s;
 }
 
 .source-drawer-inner {
@@ -1898,5 +1931,32 @@ a:focus-visible {
   .toast-item,
   .stage-pulse {
     animation: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-shell {
+    padding: var(--space-4) 14px var(--space-12);
+  }
+  .reviewer-bar {
+    width: 100%;
+  }
+  .reviewer-input {
+    min-width: 0;
+    flex: 1;
+  }
+  .facts-dl div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .toast-stack {
+    left: 14px;
+    right: 14px;
+    bottom: 14px;
+    max-width: none;
+  }
+  .btn-copy-id,
+  .case-id-pill {
+    min-height: 38px;
   }
 }
