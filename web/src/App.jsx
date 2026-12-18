@@ -180,6 +180,10 @@ export default function App() {
   const inFlightRef = useRef(false);
   const storyHeadingRef = useRef(null);
   const lastFocusedCaseKeyRef = useRef('');
+  const ruleInputRef = useRef(null);
+  const reviewerInputRef = useRef(null);
+  const teachReasonRef = useRef(null);
+  const decisionReasonRef = useRef(null);
 
   useEffect(() => {
     if (!activeCase || activeCase.status === 'running') return;
@@ -258,6 +262,7 @@ export default function App() {
     const q = nextQuestion.trim();
     if (!q) {
       setQuestionError('Enter a rule or setting you are thinking about removing.');
+      ruleInputRef.current?.focus();
       return;
     }
     if (inFlightRef.current) return;
@@ -341,10 +346,12 @@ export default function App() {
     if (!activeCase || decisionBusy) return;
     if (!reviewerName.trim()) {
       setDecisionError('Enter your name in "Reviewing as" first.');
+      reviewerInputRef.current?.focus();
       return;
     }
     if (!decisionReason.trim()) {
       setDecisionError('Enter a one-line reason for your decision.');
+      decisionReasonRef.current?.focus();
       return;
     }
     setDecisionBusy(true);
@@ -378,10 +385,12 @@ export default function App() {
     if (!activeCase || teachBusy) return;
     if (!reviewerName.trim()) {
       setTeachError('Enter your name in "Reviewing as" first.');
+      reviewerInputRef.current?.focus();
       return;
     }
     if (!teachReason.trim()) {
       setTeachError('Enter the missing reason before submitting.');
+      teachReasonRef.current?.focus();
       return;
     }
     setTeachBusy(true);
@@ -533,7 +542,10 @@ export default function App() {
               Rule you are thinking of removing
             </label>
             <input
+              ref={ruleInputRef}
               id="rule-input"
+              name="question"
+              autoComplete="off"
               className={`ask-input ${questionError ? 'is-invalid' : ''}`}
               type="text"
               placeholder="e.g. Can I remove the 30-second delay before retrying a payment?"
@@ -548,7 +560,7 @@ export default function App() {
             />
             <button type="submit" className={`btn-primary ${loading ? 'is-loading' : ''}`} disabled={loading}>
               {loading ? <span className="btn-spinner" aria-hidden="true" /> : <SearchIcon size={17} />}
-              <span>{loading ? 'Opening room...' : 'Inspect tag'}</span>
+              <span>{loading ? 'Opening room…' : 'Inspect tag'}</span>
             </button>
           </form>
 
@@ -588,7 +600,7 @@ export default function App() {
                   disabled={rulesLoading}
                 >
                   {rulesLoading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={16} />}
-                  <span>{rulesLoading ? 'Retrying...' : 'Retry connection'}</span>
+                  <span>{rulesLoading ? 'Retrying…' : 'Retry connection'}</span>
                 </button>
               </div>
             ) : rulesLoading ? (
@@ -614,7 +626,7 @@ export default function App() {
                     }}
                   >
                     <span className="sample-cord" aria-hidden="true" />
-                    <span className="sample-tag">
+                    <span className="sample-tag" data-impeccable-ignore="hard-offset-shadow">
                       <span className="sample-tag-top">
                         <span className="tag-grommet" aria-hidden="true" />
                         <span className="sample-code">{rule.id}</span>
@@ -653,7 +665,10 @@ export default function App() {
                 Reviewing as
               </label>
               <input
+                ref={reviewerInputRef}
                 id="reviewer-name-input"
+                name="reviewer_name"
+                autoComplete="name"
                 className="reviewer-input"
                 type="text"
                 placeholder="Your name (e.g. Priya Nair)"
@@ -727,7 +742,7 @@ export default function App() {
                     disabled={loading}
                   >
                     {loading ? <span className="btn-spinner" aria-hidden="true" /> : <RefreshIcon size={15} />}
-                    <span>{loading ? 'Retrying...' : 'Retry handoff'}</span>
+                    <span>{loading ? 'Retrying…' : 'Retry handoff'}</span>
                   </button>
                 </div>
               )}
@@ -917,7 +932,7 @@ export default function App() {
                     className={`verdict-tie ${frayIndex !== -1 ? 'is-frayed' : ''}`}
                     aria-hidden="true"
                   />
-                  <div className="verdict-tag" key={activeCase.id + (verified?.verdict || '')}>
+                  <div className="verdict-tag" data-impeccable-ignore="hard-offset-shadow" key={activeCase.id + (verified?.verdict || '')}>
                     <div className="verdict-header">
                       <span className="tag-grommet" aria-hidden="true" />
                       <span className={`verdict-stamp ${verdictClass(verified?.verdict)}`}>
@@ -1024,6 +1039,9 @@ export default function App() {
                         </label>
                         <input
                           id="teach-source-input"
+                          name="source_id"
+                          autoComplete="off"
+                          spellCheck={false}
                           className="field"
                           type="text"
                           placeholder="Source ID (optional, e.g. DEC-201)"
@@ -1035,7 +1053,10 @@ export default function App() {
                           Missing reason for this rule
                         </label>
                         <textarea
+                          ref={teachReasonRef}
                           id="teach-reason-input"
+                          name="reason_text"
+                          autoComplete="off"
                           className={`field ${teachError ? 'is-invalid' : ''}`}
                           rows={2}
                           placeholder="Why does this rule exist (or why has that reason ended)?"
@@ -1056,7 +1077,7 @@ export default function App() {
                         <div>
                           <button type="submit" className="btn-primary" disabled={teachBusy}>
                             {teachBusy && <span className="btn-spinner" aria-hidden="true" />}
-                            <span>{teachBusy ? 'Retaining & re-checking...' : 'Record reason & re-ask'}</span>
+                            <span>{teachBusy ? 'Retaining & re-checking…' : 'Record reason & re-ask'}</span>
                           </button>
                         </div>
                       </form>
@@ -1137,7 +1158,10 @@ export default function App() {
                         One-line reason for this decision
                       </label>
                       <input
+                        ref={decisionReasonRef}
                         id="decision-reason-input"
+                        name="decision_reason"
+                        autoComplete="off"
                         className={`field ${decisionError ? 'is-invalid' : ''}`}
                         type="text"
                         placeholder="One-line reason for this decision"
@@ -1165,7 +1189,7 @@ export default function App() {
                             onClick={() => handleDecision('approve')}
                           >
                             {decisionBusy && <span className="btn-spinner" aria-hidden="true" />}
-                            <span>{decisionBusy ? 'Saving...' : 'Approve verdict'}</span>
+                            <span>{decisionBusy ? 'Saving…' : 'Approve verdict'}</span>
                           </button>
                           <button
                             type="button"
@@ -1210,7 +1234,7 @@ export default function App() {
                                 disabled={decisionBusy}
                                 onClick={() => handleDecision('override')}
                               >
-                                {decisionBusy ? 'Saving...' : 'Record override'}
+                                {decisionBusy ? 'Saving…' : 'Record override'}
                               </button>
                             ) : (
                               <>
@@ -1220,7 +1244,7 @@ export default function App() {
                                   disabled={decisionBusy}
                                   onClick={() => handleDecision('correct')}
                                 >
-                                  {decisionBusy ? 'Saving...' : 'Record correction'}
+                                  {decisionBusy ? 'Saving…' : 'Record correction'}
                                 </button>
                                 <button
                                   type="button"

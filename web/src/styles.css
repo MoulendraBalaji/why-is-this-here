@@ -162,6 +162,12 @@ textarea {
   color: inherit;
 }
 
+button,
+[role='button'],
+a {
+  touch-action: manipulation;
+}
+
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -260,6 +266,7 @@ a:focus-visible {
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
   font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
 }
 
@@ -475,6 +482,7 @@ a:focus-visible {
   font-size: var(--text-hero);
   line-height: 1.06;
   letter-spacing: -0.03em;
+  text-wrap: balance;
   margin: 0 0 var(--space-3);
 }
 
@@ -653,9 +661,8 @@ a:focus-visible {
   justify-content: space-between;
   gap: var(--space-4);
   flex-wrap: wrap;
-  background: var(--surface);
+  background: var(--danger-tint);
   border: 1.5px solid var(--danger-border);
-  border-left: 4px solid var(--danger);
   border-radius: var(--radius-md);
   padding: var(--space-4) var(--space-5);
   box-shadow: var(--shadow-sm);
@@ -734,6 +741,8 @@ a:focus-visible {
   font-size: var(--text-2xl);
   line-height: 1.14;
   letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
   margin: 0;
   max-width: 780px;
 }
@@ -982,6 +991,7 @@ a:focus-visible {
 .knot-date {
   font-family: var(--font-mono);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
 
@@ -1051,6 +1061,7 @@ a:focus-visible {
   margin: 0;
   font-size: 0.96rem;
   line-height: 1.48;
+  overflow-wrap: anywhere;
   color: var(--ink);
 }
 
@@ -1084,11 +1095,9 @@ a:focus-visible {
   margin-top: var(--space-2);
   padding: var(--space-3) var(--space-4);
   background: var(--surface-strong);
-  border-left: 4px solid var(--ink);
-  border-top: 1px solid var(--border);
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
 }
 
 .source-serif {
@@ -1096,6 +1105,7 @@ a:focus-visible {
   font-size: 1.02rem;
   line-height: 1.6;
   max-width: 65ch;
+  overflow-wrap: anywhere;
   margin: 0 0 var(--space-2);
 }
 
@@ -1279,6 +1289,7 @@ a:focus-visible {
   font-size: 1.02rem;
   font-weight: 500;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* ---------------- Under the Tag ---------------- */
@@ -1456,13 +1467,11 @@ a:focus-visible {
 .learning-banner.is-updated {
   background: var(--tag-yellow-tint);
   border: 2px solid var(--ink);
-  border-left: 6px solid var(--tag-yellow-edge);
 }
 
 .learning-banner.is-indexing {
   background: var(--warn-tint);
   border: 1.5px solid var(--warn-border);
-  border-left: 6px solid var(--warn);
 }
 
 .learning-eyebrow {
@@ -1592,6 +1601,7 @@ a:focus-visible {
 .ledger-date {
   font-family: var(--font-mono);
   font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
 
@@ -1608,6 +1618,7 @@ a:focus-visible {
 .ledger-reason {
   margin: 0 0 6px;
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .ledger-actions {
@@ -1679,7 +1690,6 @@ a:focus-visible {
   flex-wrap: wrap;
   background: var(--warn-tint);
   border: 1.5px solid var(--warn-border);
-  border-left: 4px solid var(--warn);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
 }
@@ -1704,6 +1714,7 @@ a:focus-visible {
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .band-log li:last-child {
@@ -1901,7 +1912,7 @@ a:focus-visible {
 }
 
 .toast-item.is-success {
-  border-left: 4px solid var(--tag-yellow);
+  border: 1.5px solid var(--tag-yellow);
 }
 
 .toast-item.is-error {
