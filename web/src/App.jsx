@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { buildDecisionRecordMarkdown, downloadDecisionRecord } from './decisionRecord.js';
 import {
   AlertIcon,
   ArrowLeftIcon,
@@ -139,6 +140,10 @@ function verdictClass(verdict) {
   return 'verdict-ask';
 }
 
+function isNotFoundError(err) {
+  return err?.status === 404 || /case .*not found/i.test(err?.message || '');
+}
+
 export default function App() {
   const [rules, setRules] = useState([]);
   const [rulesError, setRulesError] = useState('');
@@ -177,6 +182,15 @@ export default function App() {
   const [decisionError, setDecisionError] = useState('');
   const [toasts, setToasts] = useState([]);
   const [showAllHindsight, setShowAllHindsight] = useState(false);
+  const [sessionReset, setSessionReset] = useState(false);
+
+  // Task 4: Session memory stats & last verdict badges
+  const [memoryStats, setMemoryStats] = useState(null);
+
+  // Task 3: Optional Hindsight reflect narrative biography
+  const [biography, setBiography] = useState(null);
+  const [bioLoading, setBioLoading] = useState(false);
+  const [bioError, setBioError] = useState('');
 
   const inFlightRef = useRef(false);
   const storyHeadingRef = useRef(null);
@@ -244,6 +258,16 @@ export default function App() {
       .finally(() => setRulesLoading(false));
   }
 
+  function loadMemoryStats() {
+    if (typeof api.getMemoryStats !== 'function') return;
+    api
+      .getMemoryStats()
+      .then((res) => setMemoryStats(res || null))
+      .catch(() => {
+        // Fail soft: keep stats strip neutral without surfacing an error
+      });
+  }
+
   function copyId(text) {
     if (!text) return;
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -257,6 +281,7 @@ export default function App() {
   useEffect(() => {
     loadHealth();
     loadRules();
+    loadMemoryStats();
   }, []);
 
   async function inspectRule(nextQuestion) {
@@ -278,23 +303,34 @@ export default function App() {
     setCorrectingId(null);
     setOverrideOpen(false);
     setDecisionSavedNote('');
+    setSessionReset(false);
+    setBiography(null);
+    setBioError('');
     const reqId =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
         : `req_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 
+    let created = false;
     try {
       let result = await api.submitCase(q, reqId, compareMemoryOff);
+      created = true;
       setActiveCase(result);
       while (result && result.status === 'running') {
         await new Promise((r) => setTimeout(r, 600));
         result = await api.getCase(result.id);
         setActiveCase(result);
       }
+      loadMemoryStats();
     } catch (err) {
-      const msg = err.message || 'Could not inspect this rule. Please retry.';
-      setErrorMsg(msg);
-      pushToast(msg, 'error');
+      if (created && isNotFoundError(err)) {
+        setSessionReset(true);
+        pushToast('This session was reset on the host.', 'info');
+      } else {
+        const msg = err.message || 'Could not inspect this rule. Please retry.';
+        setErrorMsg(msg);
+        pushToast(msg, 'error');
+      }
     } finally {
       setLoading(false);
       inFlightRef.current = false;
@@ -315,7 +351,12 @@ export default function App() {
         setActiveCase(updated);
       } catch (err) {
         setCompareMemoryOff(false);
-        pushToast(err.message || 'Could not fetch without-memory comparison.', 'error');
+        if (isNotFoundError(err)) {
+          setSessionReset(true);
+          pushToast('This session was reset on the host.', 'info');
+        } else {
+          pushToast(err.message || 'Could not fetch without-memory comparison.', 'error');
+        }
       } finally {
         setComparingLoading(false);
       }
@@ -326,6 +367,7 @@ export default function App() {
     if (!activeCase || loading) return;
     setLoading(true);
     setErrorMsg('');
+    setSessionReset(false);
     try {
       let retried = await api.retryCase(activeCase.id);
       setActiveCase(retried);
@@ -338,7 +380,12 @@ export default function App() {
         pushToast('Evaluation completed on retry.', 'success');
       }
     } catch (err) {
-      pushToast(err.message || 'Retry failed.', 'error');
+      if (isNotFoundError(err)) {
+        setSessionReset(true);
+        pushToast('This session was reset on the host.', 'info');
+      } else {
+        pushToast(err.message || 'Retry failed.', 'error');
+      }
     } finally {
       setLoading(false);
     }
@@ -373,10 +420,17 @@ export default function App() {
       setOverrideOpen(false);
       setDecisionSavedNote('Recorded in Hindsight');
       pushToast('Decision recorded in Hindsight.', 'success');
+      loadMemoryStats();
     } catch (err) {
-      const msg = err.message || 'Failed to record decision.';
-      setDecisionError(msg);
-      pushToast(msg, 'error');
+      if (isNotFoundError(err)) {
+        setSessionReset(true);
+        setDecisionError('This session was reset on the host.');
+        pushToast('This session was reset on the host.', 'info');
+      } else {
+        const msg = err.message || 'Failed to record decision.';
+        setDecisionError(msg);
+        pushToast(msg, 'error');
+      }
     } finally {
       setDecisionBusy(false);
     }
@@ -413,12 +467,70 @@ export default function App() {
       } else {
         pushToast('Reason saved and memory re-checked.', 'success');
       }
+      loadMemoryStats();
     } catch (err) {
-      const msg = err.message || 'Could not retain the taught reason.';
-      setTeachError(msg);
-      pushToast(msg, 'error');
+      if (isNotFoundError(err)) {
+        setSessionReset(true);
+        setTeachError('This session was reset on the host.');
+        pushToast('This session was reset on the host.', 'info');
+      } else {
+        const msg = err.message || 'Could not retain the taught reason.';
+        setTeachError(msg);
+        pushToast(msg, 'error');
+      }
     } finally {
       setTeachBusy(false);
+    }
+  }
+
+  function handleDownloadRecord() {
+    if (!activeCase) return;
+    const res = downloadDecisionRecord(activeCase);
+    if (res.ok) {
+      pushToast(`Downloaded ${res.filename}`, 'success');
+    } else {
+      pushToast(res.error || 'Could not download decision record.', 'error');
+    }
+  }
+
+  async function handleCopyPrComment() {
+    if (!activeCase) return;
+    const md = buildDecisionRecordMarkdown(activeCase);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(md);
+        pushToast('Copied decision record as PR comment.', 'success');
+      } else {
+        pushToast('Clipboard unavailable in this browser.', 'error');
+      }
+    } catch {
+      pushToast('Could not copy to clipboard.', 'error');
+    }
+  }
+
+  async function handleTellStory() {
+    if (!activeCase || bioLoading) return;
+    setBioLoading(true);
+    setBioError('');
+    try {
+      const res = await api.getRuleBiography(activeCase.id);
+      if (res?.ok && res?.text) {
+        setBiography(res);
+      } else {
+        setBiography(null);
+        setBioError(res?.error || 'Hindsight returned no narrative for this rule yet.');
+      }
+    } catch (err) {
+      setBiography(null);
+      if (isNotFoundError(err)) {
+        setSessionReset(true);
+        setBioError('This session was reset on the host.');
+        pushToast('This session was reset on the host.', 'info');
+      } else {
+        setBioError(err.message || 'Hindsight story synthesis is unavailable right now.');
+      }
+    } finally {
+      setBioLoading(false);
     }
   }
 
@@ -512,6 +624,10 @@ export default function App() {
                 setActiveCase(null);
                 setErrorMsg('');
                 setExpandedKnotId(null);
+                setSessionReset(false);
+                setBiography(null);
+                setBioError('');
+                loadMemoryStats();
               }}
             >
               <ArrowLeftIcon size={16} />
@@ -620,29 +736,91 @@ export default function App() {
               </div>
             ) : (
               <div className="rail-bar">
-                {rules.map((rule) => (
-                  <button
-                    key={rule.id}
-                    type="button"
-                    className="hanging-sample"
-                    disabled={loading}
-                    onClick={() => {
-                      setQuestion(rule.question);
-                      inspectRule(rule.question);
-                    }}
-                  >
-                    <span className="sample-cord" aria-hidden="true" />
-                    <span className="sample-tag" data-impeccable-ignore="hard-offset-shadow">
-                      <span className="sample-tag-top">
-                        <span className="tag-grommet" aria-hidden="true" />
-                        <span className="sample-code">{rule.id}</span>
+                {rules.map((rule) => {
+                  const lastVerdict = memoryStats?.last_verdicts?.[rule.id] || null;
+                  return (
+                    <button
+                      key={rule.id}
+                      type="button"
+                      className="hanging-sample"
+                      disabled={loading}
+                      onClick={() => {
+                        setQuestion(rule.question);
+                        inspectRule(rule.question);
+                      }}
+                    >
+                      <span className="sample-cord" aria-hidden="true" />
+                      <span className="sample-tag" data-impeccable-ignore="hard-offset-shadow">
+                        <span className="sample-tag-top">
+                          <span className="tag-grommet" aria-hidden="true" />
+                          <span className="sample-code">{rule.id}</span>
+                        </span>
+                        <span className="sample-title">{rule.title}</span>
+                        <span
+                          className={`sample-last-verdict ${lastVerdict ? verdictClass(lastVerdict) : 'is-none'}`}
+                        >
+                          {lastVerdict ? `Last: ${lastVerdict}` : 'Not inspected yet'}
+                        </span>
                       </span>
-                      <span className="sample-title">{rule.title}</span>
-                    </span>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             )}
+          </section>
+
+          <section className="how-it-works-section" aria-label="How Why Is This Here works">
+            <div className="rail-header">
+              <p className="rail-label">How it works</p>
+              <span className="rail-hint">Four steps before removing a rule</span>
+            </div>
+            <ol className="how-steps-row">
+              <li>
+                <span className="how-step-num">01</span>
+                <strong>Recall</strong>
+                <span>Historian pulls dated records from Hindsight.</span>
+              </li>
+              <li>
+                <span className="how-step-num">02</span>
+                <strong>Challenge</strong>
+                <span>Challenger checks if the reason still holds.</span>
+              </li>
+              <li>
+                <span className="how-step-num">03</span>
+                <strong>Decide</strong>
+                <span>A named human approves or overrides with a reason.</span>
+              </li>
+              <li>
+                <span className="how-step-num">04</span>
+                <strong>Remember</strong>
+                <span>The decision is retained so the next answer improves.</span>
+              </li>
+            </ol>
+
+            <div className="memory-stats-strip" aria-label="Memory statistics for this session">
+              <div className="stats-strip-header">
+                <span className="stats-strip-label">Memory activity</span>
+                <span className="stats-strip-scope">this session</span>
+              </div>
+              <dl className="stats-grid">
+                <div>
+                  <dt>Records seeded</dt>
+                  <dd>{memoryStats?.records_seeded ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Reasons taught</dt>
+                  <dd>{memoryStats?.reasons_taught ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Decisions recorded</dt>
+                  <dd>{memoryStats?.decisions_recorded ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Cases inspected</dt>
+                  <dd>{memoryStats?.cases_inspected ?? 0}</dd>
+                </div>
+              </dl>
+            </div>
           </section>
 
           <section className="hindsight-usage-panel" aria-label="How Hindsight memory is used">
@@ -721,6 +899,27 @@ export default function App() {
               />
             </div>
           </div>
+
+          {sessionReset && (
+            <div className="alert-box" role="alert" style={{ marginBottom: '1.25rem' }}>
+              <AlertIcon size={18} />
+              <div className="alert-body">
+                <strong>This session was reset on the host</strong>
+                <span>
+                  Storage on this serverless instance was cleared before your action completed. Re-run the question to inspect it fresh.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => inspectRule(activeCase.question)}
+                disabled={loading}
+              >
+                <RefreshIcon size={15} />
+                <span>Re-run this question</span>
+              </button>
+            </div>
+          )}
 
           {previousVerdict && taughtStatus === 'saved_still_indexing' && (
             <div className="learning-banner is-indexing" role="status">
@@ -1102,6 +1301,64 @@ export default function App() {
 
                 {/* Under the tag */}
                 <div className="under-tag">
+                  <div className="record-action-bar" aria-label="Decision record and story actions">
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={handleDownloadRecord}
+                    >
+                      <span>Download decision record</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={handleCopyPrComment}
+                    >
+                      <CopyIcon size={13} />
+                      <span>Copy as PR comment</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      disabled={bioLoading}
+                      onClick={handleTellStory}
+                    >
+                      {bioLoading && <span className="btn-spinner" aria-hidden="true" />}
+                      <span>{bioLoading ? 'Synthesising…' : 'Tell me the story'}</span>
+                    </button>
+                  </div>
+
+                  {(biography || bioError) && (
+                    <section className="biography-panel" aria-label="Rule biography from Hindsight">
+                      <div className="biography-header">
+                        <span className="biography-label">
+                          {biography?.label || 'Synthesised by Hindsight, from these records'}
+                        </span>
+                        {biography?.latency_ms != null && (
+                          <span className="hindsight-metric-chip">{biography.latency_ms} ms</span>
+                        )}
+                      </div>
+                      {bioError ? (
+                        <p className="muted-note" style={{ marginBottom: 0 }}>
+                          {bioError}
+                        </p>
+                      ) : (
+                        <>
+                          <p className="biography-text">{biography.text}</p>
+                          {biography.based_on?.length > 0 && (
+                            <div className="biography-sources">
+                              {biography.based_on.map((src, idx) => (
+                                <span key={src.id || idx} className="knot-source">
+                                  {src.source_id || src.context || `Record ${idx + 1}`}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </section>
+                  )}
+
                   {verified?.guardrail_notes?.length > 0 && (
                     <div className="alert-box">
                       <AlertIcon size={17} />
@@ -1168,22 +1425,6 @@ export default function App() {
                         <strong>{reviewerName.trim() || 'your reviewer name'}</strong> and immediately re-run the same check.
                       </p>
                       <form className="inline-form" onSubmit={handleTeach}>
-                        {!reviewerName.trim() && (
-                          <>
-                            <label htmlFor="teach-reviewer-input" className="sr-only">
-                              Reviewer name
-                            </label>
-                            <input
-                              id="teach-reviewer-input"
-                              className="field"
-                              type="text"
-                              placeholder="Reviewing as (e.g. Priya Nair)"
-                              value={reviewerName}
-                              onChange={(e) => updateReviewerName(e.target.value)}
-                              disabled={teachBusy}
-                            />
-                          </>
-                        )}
                         <label htmlFor="teach-source-input" className="sr-only">
                           Source ID (optional)
                         </label>
@@ -1287,23 +1528,6 @@ export default function App() {
                     )}
 
                     <div className="inline-form">
-                      {!reviewerName.trim() && (
-                        <>
-                          <label htmlFor="decision-reviewer-input" className="sr-only">
-                            Reviewer name
-                          </label>
-                          <input
-                            id="decision-reviewer-input"
-                            className="field"
-                            type="text"
-                            placeholder="Reviewing as (required)"
-                            value={reviewerName}
-                            onChange={(e) => updateReviewerName(e.target.value)}
-                            disabled={decisionBusy}
-                          />
-                        </>
-                      )}
-
                       <label htmlFor="decision-reason-input" className="sr-only">
                         One-line reason for this decision
                       </label>

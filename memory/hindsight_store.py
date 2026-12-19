@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import time
@@ -223,6 +224,121 @@ class HindsightMemoryStore:
             raise HindsightServiceError(f"Memory unavailable during recall: {exc}") from exc
         finally:
             client.close()
+
+    def reflect_rule_story(
+        self,
+        query: str,
+        *,
+        budget: str = "mid",
+        max_tokens: int = 900,
+    ) -> dict[str, Any]:
+        """Synthesise an optional narrative biography for a rule via Hindsight reflect.
+
+        Never used to determine verdicts. Fails soft on empty results and returns
+        clear service errors on timeouts or quota failures.
+        """
+        client = self._client()
+        t0 = time.monotonic()
+        try:
+            kwargs: dict[str, Any] = {
+                "bank_id": self.bank_id,
+                "query": query,
+                "budget": budget,
+                "max_tokens": max_tokens,
+            }
+            try:
+                sig = inspect.signature(client.reflect)
+                if "include_facts" in sig.parameters:
+                    kwargs["include_facts"] = True
+            except (TypeError, ValueError):
+                pass
+
+            resp = client.reflect(**kwargs)
+            raw_text = (getattr(resp, "text", None) or "").strip()
+            based_on = self._extract_reflect_sources(resp)
+            latency_ms = int((time.monotonic() - t0) * 1000)
+
+            if not raw_text:
+                return {
+                    "ok": False,
+                    "empty": True,
+                    "bank_id": self.bank_id,
+                    "text": "",
+                    "based_on": based_on,
+                    "latency_ms": latency_ms,
+                    "error": "Hindsight returned no narrative for this rule yet.",
+                }
+            return {
+                "ok": True,
+                "empty": False,
+                "bank_id": self.bank_id,
+                "text": raw_text,
+                "based_on": based_on,
+                "latency_ms": latency_ms,
+                "error": None,
+            }
+        except Exception as exc:
+            if _is_quota_error(exc):
+                raise HindsightQuotaError("Memory unavailable: Hindsight credits exhausted (402)") from exc
+            if isinstance(exc, TimeoutError) or "timeout" in str(exc).lower():
+                raise HindsightServiceError("Memory unavailable: Hindsight reflect timed out") from exc
+            raise HindsightServiceError(f"Memory unavailable during reflect: {exc}") from exc
+        finally:
+            client.close()
+
+    @staticmethod
+    def _extract_reflect_sources(resp: Any) -> list[dict[str, Any]]:
+        sources: list[dict[str, Any]] = []
+        raw_based_on = getattr(resp, "based_on", None) or getattr(resp, "facts", None)
+        if raw_based_on is None:
+            return sources
+
+        items: list[Any] = []
+        if isinstance(raw_based_on, dict):
+            for key in ("memories", "facts", "observations", "mental_models"):
+                val = raw_based_on.get(key)
+                if isinstance(val, list):
+                    items.extend(val)
+        elif isinstance(raw_based_on, list):
+            items = list(raw_based_on)
+        else:
+            for attr in ("memories", "facts", "observations", "mental_models"):
+                val = getattr(raw_based_on, attr, None)
+                if isinstance(val, list):
+                    items.extend(val)
+
+        seen: set[str] = set()
+        for item in items:
+            if isinstance(item, dict):
+                item_id = str(item.get("id") or item.get("memory_id") or "")
+                text = str(item.get("text") or item.get("content") or "").strip()
+                meta = item.get("metadata") or {}
+                ctx = str(item.get("context") or item.get("type") or "")
+                occurred = str(item.get("occurred_start") or item.get("occurred_at") or "")
+            else:
+                item_id = str(getattr(item, "id", "") or getattr(item, "memory_id", "") or "")
+                text = str(getattr(item, "text", "") or getattr(item, "content", "") or "").strip()
+                meta = dict(getattr(item, "metadata", None) or {})
+                ctx = str(getattr(item, "context", "") or getattr(item, "type", "") or "")
+                occurred = str(
+                    getattr(item, "occurred_start", "") or getattr(item, "occurred_at", "") or ""
+                )
+            dedup_key = item_id or text[:80]
+            if not dedup_key or dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            sources.append(
+                {
+                    "id": item_id or None,
+                    "source_id": meta.get("source_id") if isinstance(meta, dict) else None,
+                    "text": text[:280],
+                    "context": ctx,
+                    "occurred_at": occurred,
+                }
+            )
+            if len(sources) >= 12:
+                break
+        return sources
 
     def health_check(self) -> dict[str, Any]:
         client = self._client()

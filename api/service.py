@@ -335,7 +335,12 @@ class CaseService:
                 },
             )
         except BandConfigurationError as exc:
-            safe_msg = redact_secrets(str(exc))
+            logger.warning(
+                "Band configuration missing for case %s: %s",
+                case_id,
+                redact_secrets(str(exc)),
+            )
+            safe_msg = "This service is not configured on the server."
             self.db.save_case_result(
                 case_id=case_id,
                 status="error",
@@ -354,9 +359,19 @@ class CaseService:
                 },
             )
         except HindsightServiceError as exc:
-            safe_msg = redact_secrets(str(exc))
-            if "memory unavailable" not in safe_msg.lower():
-                safe_msg = f"Memory unavailable: {safe_msg}"
+            raw_msg = redact_secrets(str(exc))
+            logger.warning("Hindsight error for case %s: %s", case_id, raw_msg)
+            lowered = raw_msg.lower()
+            if (
+                "not configured" in lowered
+                or "hindsight_api_key" in lowered
+                or "hindsight_base_url" in lowered
+            ):
+                safe_msg = "Memory unavailable: This service is not configured on the server."
+            else:
+                safe_msg = raw_msg
+                if "memory unavailable" not in safe_msg.lower():
+                    safe_msg = f"Memory unavailable: {safe_msg}"
             self.db.save_case_result(
                 case_id=case_id,
                 status="error",
@@ -654,3 +669,66 @@ class CaseService:
             payload=rerun_payload,
         )
         return self.db.get_case(rerun["id"])  # type: ignore[return-value]
+
+    def generate_rule_biography(self, case_id: str) -> dict[str, Any]:
+        """Call Hindsight reflect to produce an optional, non-authoritative rule narrative."""
+        case = self.db.get_case(case_id)
+        if not case:
+            raise KeyError(f"Case '{case_id}' not found")
+
+        label = "Synthesised by Hindsight, from these records"
+        prompt = (
+            "Tell the story of this rule: why it exists, what changed, "
+            f"and whether the reason still holds. Rule question: {case['question']}"
+        )
+        try:
+            res = self.memory_store.reflect_rule_story(query=prompt)
+            return {
+                "ok": bool(res.get("ok")),
+                "empty": bool(res.get("empty")),
+                "case_id": case_id,
+                "bank_id": res.get("bank_id") or self.memory_store.bank_id,
+                "text": res.get("text") or "",
+                "based_on": list(res.get("based_on") or []),
+                "latency_ms": res.get("latency_ms"),
+                "label": label,
+                "error": res.get("error"),
+            }
+        except HindsightServiceError as exc:
+            raw_msg = redact_secrets(str(exc))
+            logger.warning("Reflect biography failed for case %s: %s", case_id, raw_msg)
+            lowered = raw_msg.lower()
+            if (
+                "not configured" in lowered
+                or "hindsight_api_key" in lowered
+                or "hindsight_base_url" in lowered
+            ):
+                safe_msg = "This service is not configured on the server."
+            elif "timed out" in lowered or "timeout" in lowered:
+                safe_msg = "Hindsight story synthesis timed out. The verdict above is unaffected."
+            else:
+                safe_msg = "Hindsight story synthesis is temporarily unavailable. The verdict above is unaffected."
+            return {
+                "ok": False,
+                "empty": False,
+                "case_id": case_id,
+                "bank_id": self.memory_store.bank_id,
+                "text": "",
+                "based_on": [],
+                "latency_ms": None,
+                "label": label,
+                "error": safe_msg,
+            }
+        except Exception as exc:
+            logger.warning("Unexpected reflect error for case %s: %s", case_id, redact_secrets(str(exc)))
+            return {
+                "ok": False,
+                "empty": False,
+                "case_id": case_id,
+                "bank_id": self.memory_store.bank_id,
+                "text": "",
+                "based_on": [],
+                "latency_ms": None,
+                "label": label,
+                "error": "Hindsight story synthesis is temporarily unavailable. The verdict above is unaffected.",
+            }

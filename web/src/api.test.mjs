@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REQUEST_TIMEOUT_MS, formatApiError, mapNetworkError } from './api.js';
+import { buildDecisionRecordMarkdown } from './decisionRecord.js';
 import { createFixtureClient } from './fixtures.js';
 
 test('formatApiError flattens FastAPI 422 array without [object Object]', () => {
@@ -61,4 +62,57 @@ test('fixture client covers Keep, Safe to remove, Ask someone, teach, stalled, a
   });
   assert.equal(taught.verdict, 'Keep');
   assert.equal(taught.payload.previous_verdict, 'Ask someone');
+
+  const bio = await fx.getRuleBiography(done1.id);
+  assert.equal(bio.ok, true);
+  assert.equal(bio.label, 'Synthesised by Hindsight, from these records');
+
+  const stats = await fx.getMemoryStats();
+  assert.equal(stats.scope, 'this session');
+  assert.equal(stats.records_seeded, 40);
+  assert.equal(stats.last_verdicts.R1, 'Keep');
+});
+
+test('buildDecisionRecordMarkdown includes verdict, timeline, and footer', () => {
+  const md = buildDecisionRecordMarkdown(
+    {
+      id: 'case_md_1',
+      question: 'Can I remove the 30s delay?',
+      machine_verdict: 'Keep',
+      final_verdict: 'Keep',
+      decisions: [
+        {
+          id: 'd1',
+          actor_name: 'Priya Nair',
+          action: 'approve',
+          verdict: 'Keep',
+          reason: 'Peak SLA still 28s.',
+          created_at: '2026-12-19T12:00:00Z',
+        },
+      ],
+      payload: {
+        verified: {
+          verdict: 'Keep',
+          what_was_found: 'Double-charge risk remains active.',
+          what_is_missing: [],
+          who_to_ask: ['Priya Nair'],
+        },
+        knots: [
+          {
+            memory_id: 'm1',
+            occurred_at: '2025-02-14T08:42:00Z',
+            source_id: 'INC-204',
+            role: 'incident',
+            author: 'Priya Nair',
+            summary: '147 subscribers double-charged.',
+          },
+        ],
+      },
+    },
+    { generatedAt: '2026-12-19T16:50:00Z' }
+  );
+  assert.match(md, /# Decision Record:/);
+  assert.match(md, /Machine verdict:\*\* \*\*Keep\*\*/);
+  assert.match(md, /INC-204/);
+  assert.match(md, /Advisory only\. Synthetic demo data\./);
 });

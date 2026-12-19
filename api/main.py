@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
+
+logger = logging.getLogger("why_is_this_here.api")
 
 from agents.band_config import BandConfigurationError, load_band_team_config
 from api.service import CaseService, redact_secrets
@@ -149,11 +152,12 @@ def health() -> dict:
         if not res.get("ok") and res.get("error"):
             hindsight_status["error"] = redact_secrets(str(res["error"]))
     except HindsightServiceError as exc:
+        logger.warning("Hindsight health check unconfigured: %s", redact_secrets(str(exc)))
         hindsight_status = {
             "ok": False,
             "status": "unconfigured",
             "latency_ms": int((time.monotonic() - t_h) * 1000),
-            "error": redact_secrets(str(exc)),
+            "error": "This service is not configured on the server.",
         }
     except Exception as exc:
         hindsight_status = {
@@ -186,12 +190,13 @@ def health() -> dict:
             "latency_ms": int((time.monotonic() - t_b) * 1000),
         }
     except BandConfigurationError as exc:
+        logger.warning("Band health check unconfigured: %s", redact_secrets(str(exc)))
         band_status = {
             "ok": False,
             "status": "unconfigured",
             "mode": dispatch_mode,
             "latency_ms": int((time.monotonic() - t_b) * 1000),
-            "error": redact_secrets(str(exc)),
+            "error": "This service is not configured on the server.",
         }
 
     return {
@@ -212,6 +217,21 @@ def list_rules() -> dict:
             status_code=503,
             detail="Rule store unavailable; verify database state and retry.",
         ) from exc
+
+
+@app.get("/api/memory/stats")
+def memory_stats() -> dict:
+    try:
+        return get_service().db.get_memory_stats()
+    except Exception:
+        return {
+            "scope": "this session",
+            "records_seeded": 0,
+            "reasons_taught": 0,
+            "decisions_recorded": 0,
+            "cases_inspected": 0,
+            "last_verdicts": {},
+        }
 
 
 @app.get("/api/suggest")
@@ -300,6 +320,14 @@ def teach_case(case_id: str, body: TeachCaseRequest) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/cases/{case_id}/biography")
+def rule_biography(case_id: str) -> dict:
+    try:
+        return get_service().generate_rule_biography(case_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # Serve built Vite static files when running locally outside Vercel

@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from data.tiffinly_seed import SAMPLE_RULES
+from data.tiffinly_seed import SAMPLE_RULES, build_tiffinly_records
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -315,6 +315,76 @@ class AppDatabase:
                 (case_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_memory_stats(self) -> dict[str, Any]:
+        """Return additive session counts and last verdict per sample rule.
+
+        Fails soft to zeros if the database cannot be queried.
+        """
+        try:
+            records_seeded = len(build_tiffinly_records())
+        except Exception:
+            records_seeded = 0
+
+        empty_stats: dict[str, Any] = {
+            "scope": "this session",
+            "records_seeded": records_seeded,
+            "reasons_taught": 0,
+            "decisions_recorded": 0,
+            "cases_inspected": 0,
+            "last_verdicts": {r["id"]: None for r in SAMPLE_RULES},
+        }
+        try:
+            with self._connect() as conn:
+                cases_inspected = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM cases WHERE status = 'completed'"
+                    ).fetchone()[0]
+                )
+                decisions_recorded = int(
+                    conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+                )
+                payload_rows = conn.execute(
+                    "SELECT payload_json FROM cases WHERE payload_json LIKE '%taught_status%'"
+                ).fetchall()
+                reasons_taught = 0
+                for prow in payload_rows:
+                    try:
+                        parsed = json.loads(prow["payload_json"] or "{}")
+                        if parsed.get("taught_status"):
+                            reasons_taught += 1
+                    except (ValueError, TypeError):
+                        continue
+
+                last_verdicts: dict[str, str | None] = {}
+                for rule in SAMPLE_RULES:
+                    row = conn.execute(
+                        """
+                        SELECT final_verdict, machine_verdict, verdict
+                        FROM cases
+                        WHERE status = 'completed' AND question = ?
+                        ORDER BY updated_at DESC
+                        LIMIT 1
+                        """,
+                        (rule["question"],),
+                    ).fetchone()
+                    if row:
+                        last_verdicts[rule["id"]] = (
+                            row["final_verdict"] or row["machine_verdict"] or row["verdict"]
+                        )
+                    else:
+                        last_verdicts[rule["id"]] = None
+
+            return {
+                "scope": "this session",
+                "records_seeded": records_seeded,
+                "reasons_taught": reasons_taught,
+                "decisions_recorded": decisions_recorded,
+                "cases_inspected": cases_inspected,
+                "last_verdicts": last_verdicts,
+            }
+        except Exception:
+            return empty_stats
 
     def _hydrate_case(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)

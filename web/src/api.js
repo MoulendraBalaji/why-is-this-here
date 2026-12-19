@@ -97,6 +97,7 @@ async function request(path, options = {}) {
 const liveApi = {
   getHealth: () => request('/api/health'),
   getRules: () => request('/api/rules'),
+  getMemoryStats: () => request('/api/memory/stats'),
   getCase: (caseId) => request(`/api/cases/${caseId}`),
   submitCase: (question, clientRequestId, includeNoMemory = false) =>
     request('/api/cases', {
@@ -118,6 +119,10 @@ const liveApi = {
     request(`/api/cases/${caseId}/teach`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  getRuleBiography: (caseId) =>
+    request(`/api/cases/${caseId}/biography`, {
+      method: 'POST',
     }),
 };
 

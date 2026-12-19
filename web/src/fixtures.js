@@ -564,5 +564,60 @@ export function createFixtureClient() {
       store.set(taught.id, taught);
       return structuredClone(taught);
     },
+    async getMemoryStats() {
+      const completed = Array.from(store.values()).filter((c) => c.status === 'completed');
+      const taughtCount = completed.filter((c) => c.payload?.taught_status).length;
+      const decisionsCount = completed.reduce(
+        (acc, c) => acc + (Array.isArray(c.decisions) ? c.decisions.length : 0),
+        0
+      );
+      const lastVerdicts = {};
+      for (const rule of FIXTURE_RULES) {
+        const match = [...completed].reverse().find((c) => c.question === rule.question);
+        lastVerdicts[rule.id] = match
+          ? match.final_verdict || match.machine_verdict || match.verdict
+          : null;
+      }
+      return {
+        scope: 'this session',
+        records_seeded: 40,
+        reasons_taught: taughtCount,
+        decisions_recorded: decisionsCount,
+        cases_inspected: completed.length,
+        last_verdicts: lastVerdicts,
+      };
+    },
+    async getRuleBiography(caseId) {
+      const current = store.get(caseId);
+      if (!current) {
+        const err = new Error('Case not found');
+        err.status = 404;
+        throw err;
+      }
+      const knots = current.payload?.knots || [];
+      const text =
+        knots.length === 0
+          ? 'No dated records were found in Tiffinly memory explaining why this rule exists. Recording a reason will ground future biographies.'
+          : current.verdict === 'Safe to remove'
+            ? 'This dispatch exception began when Meridian Tower-B closed its receiving desk on Fridays, causing spoilage in INC-112. Later confirmation in MAIL-189 and the Friday trial in DEC-112 show the desk is now staffed, so the original reason has expired.'
+            : 'This rule was introduced after 147 subscribers were double-charged during slow Razorpay webhook confirmations (INC-204). Because peak UPI callbacks can still take up to 28 seconds and idempotency v3 was deferred, the original reason still holds.';
+      return {
+        ok: true,
+        empty: false,
+        case_id: caseId,
+        bank_id: 'tiffinly-reasons',
+        text,
+        based_on: knots.slice(0, 4).map((k) => ({
+          id: k.memory_id,
+          source_id: k.source_id,
+          text: k.summary,
+          context: k.context,
+          occurred_at: k.occurred_at,
+        })),
+        latency_ms: 38,
+        label: 'Synthesised by Hindsight, from these records',
+        error: null,
+      };
+    },
   };
 }
